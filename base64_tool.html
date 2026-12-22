@@ -297,6 +297,24 @@
     @media (max-width: 780px) {
       .summary-grid { grid-template-columns: 1fr 1fr; }
     }
+    #fileBar, #pageTools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+    #fileBar { padding:10px 14px; margin-bottom:14px; border:1px solid var(--border); border-radius:12px; background:#fff; font-size:13px; color:var(--muted); }
+    #fileInfo { flex:1 1 270px; overflow-wrap:anywhere; }
+    #fileBar[hidden], #fileBar [hidden] { display:none; }
+    #pageNo { width:7em; color:var(--text); font:inherit; border:1px solid var(--border); padding:7px; border-radius:8px; }
+    #progress { max-width:40%; accent-color:var(--accent); }
+    #cancelBtn { color:#b91c1c; }
+    #fileBar:not([hidden]) + .layout .editor { min-height:42vh; }
+    .panel-header { flex-wrap:wrap; }
+    .editor.drop-target { outline:2px solid #2563eb; }
+    .panel-title-row .icon-btn { flex-shrink:0; }
+    .app-actions { flex-shrink:0; max-width:100%; }
+    @media (max-width:560px) {
+      .container { padding:10px; }
+      .app-actions .toggle-btn { padding:0 6px; }
+      .summary-grid { gap:8px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .summary-value { font-size:18px; overflow-wrap:anywhere; }
+    }
   </style>
 </head>
 <body>
@@ -305,13 +323,16 @@
       <div>
         <h1>Base64 tool</h1>
         <div class="subtitle">
-          Paste plain UTF-8 text or Base64 into either panel. The tool converts live in both directions, supports standard Base64 and Base64URL alphabets, and keeps the workflow fully offline.
+          Open or drop a file on the left to encode it, or on the right to decode Base64. Paste text into either panel for live conversion. All processing stays in your browser.
         </div>
       </div>
       <div class="app-actions">
         <button id="alphabetStdBtn" class="toggle-btn active" type="button" title="Use standard Base64 alphabet">Base64</button>
         <button id="alphabetUrlBtn" class="toggle-btn" type="button" title="Use URL-safe Base64 alphabet">Base64URL</button>
         <button id="paddingBtn" class="toggle-btn active" type="button" title="Emit trailing = padding">Padding On</button>
+        <button id="download" type="button" class="icon-btn" title="Download converted file" aria-label="Download converted file" disabled>
+          <span class="btn-icon"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg></span>
+        </button>
         <button id="copyBtn" class="icon-btn" type="button" title="Copy right panel" aria-label="Copy right panel" disabled>
           <span class="btn-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
@@ -325,11 +346,29 @@
       </div>
     </div>
 
+    <input type="file" id="fileInput" hidden>
+    <section id="fileBar" aria-label="File conversion" hidden>
+      <div id="fileInfo" role="status"></div>
+      <progress id="progress" max="1" aria-label="Conversion progress"></progress>
+      <button type="button" class="icon-btn" id="cancelBtn" title="Cancel (Esc)" aria-label="Cancel">
+        <span class="btn-icon"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></span>
+      </button>
+      <div id="pageTools" hidden>
+        <button class="icon-btn" type="button" id="previous" title="Previous page" aria-label="Previous page"><span class="btn-icon"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></span></button>
+        <label>Page <input type="number" id="pageNo" min="1" step="1"></label>
+        <span id="pageCount"></span>
+        <button class="icon-btn" type="button" id="next" title="Next page" aria-label="Next page"><span class="btn-icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span></button>
+      </div>
+    </section>
+
     <div class="layout">
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title-row">
-            <div class="panel-title">Text</div>
+            <div class="panel-title" id="leftTitle">Text</div>
+            <button type="button" class="icon-btn" id="open-left" title="Open file to encode" aria-label="Open file to encode">
+              <span class="btn-icon"><svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11H3Z"/><path d="M3 12h18"/></svg></span>
+            </button>
             <div id="leftStatus" class="status">Empty</div>
           </div>
           <div id="sourceChip" class="mode-chip">Source: waiting</div>
@@ -343,6 +382,9 @@
         <div class="panel-header">
           <div class="panel-title-row">
             <div class="panel-title">Encoded</div>
+            <button type="button" class="icon-btn" id="open-right" title="Open Base64 file to decode" aria-label="Open Base64 file to decode">
+              <span class="btn-icon"><svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11H3Z"/><path d="M3 12h18"/></svg></span>
+            </button>
             <div id="rightStatus" class="status">Waiting for input</div>
           </div>
           <div id="directionChip" class="mode-chip">Direction: unchanged</div>
@@ -362,7 +404,7 @@
       </div>
       <div class="summary-body">
         <div class="notice">
-          Right-to-left decoding accepts both padded and unpadded input. If decoding fails or the bytes are not valid UTF-8 text, the tool keeps the source panel unchanged and reports the error instead of guessing.
+          Decoding accepts Base64 and Base64URL with or without padding. Text input requires valid UTF-8. File mode preserves binary data and shows a hex preview. Clear to return to the text editors.
         </div>
 
         <div class="summary-grid">
@@ -379,7 +421,7 @@
           <div class="summary-card">
             <div class="summary-label">Left Length</div>
             <div id="leftLength" class="summary-value">0</div>
-            <div class="summary-note">UTF-8 text characters</div>
+            <div class="summary-note" id="leftNote">UTF-8 text characters</div>
           </div>
           <div class="summary-card">
             <div class="summary-label">Right Length</div>
@@ -399,6 +441,9 @@
       alphabet: 'std',
       padding: true,
       saveTimer: null,
+      source: 'left',
+      timer: null,
+      valid: true,
       syncing: false
     };
 
@@ -422,7 +467,306 @@
     };
 
     const encoder = new TextEncoder();
-    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+    // File mode keeps the actual bytes out of both editors. Only the current
+    // preview is decoded for display. Blob parts can be released by the JS heap.
+    async function convertFile({data:{file,side,alphabet,padding,textOnly}}) {
+      const encode = side==='left';
+      const utf8 = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+      const ascii = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+      const output = [];
+      let binary = false, characters = 0;
+      function inspect(bytes,last) {
+        if (binary) return;
+        try {
+          const text = utf8.decode(bytes,{stream:!last});
+          characters += text.length;
+          if (!textOnly && /[\x00-\x08\x0e-\x1f]/.test(text)) binary = true;
+        } catch {
+          if (textOnly) throw Error('Invalid UTF-8. Open the Base64 file to decode binary data.');
+          binary = true;
+        }
+      }
+
+      // A full input block ends on a three-byte group for encoding or a
+      // quartet for decoding. Whitespace can shift subsequent quartet boundaries.
+      const block = (encode?6:8)*1024*1024;
+      // The browser chooses stream chunk sizes. Reuse one aligned buffer,
+      // independent of its read-ahead policy and of the file size.
+      async function* blocks() {
+        const reader = file.stream().getReader();
+        const buffer = new Uint8Array(Math.min(block,file.size));
+        let used = 0;
+        for (;;) {
+          const {value,done} = await reader.read();
+          if (done) break;
+          let pos=0;
+          while (pos<value.length) {
+            const n=Math.min(value.length-pos,buffer.length-used);
+            buffer.set(value.subarray(pos,pos+n),used);
+            used+=n;
+            pos+=n;
+            if (used===buffer.length) { yield buffer; used=0; }
+          }
+        }
+        if (used) yield buffer.subarray(0,used);
+      }
+      let compactParts = null, carry = '', padded = false;
+      function decodeBlock(bytes,offset,last) {
+        const input = ascii.decode(bytes,{stream:!last});
+        const clean = input.replace(/\s+/g,'');
+        if (!compactParts && (clean.length!==input.length || input.length!==bytes.length)) {
+          compactParts = offset ? [file.slice(0,offset)] : [];
+        }
+        if (compactParts) compactParts.push(new Blob([clean]));
+        const data = carry+clean;
+        const end = last ? data.length : data.length-data.length%4;
+        carry = data.slice(end);
+        const complete = data.slice(0,end);
+        if (padded && data.length) throw Error('Data after Base64 padding');
+        if (complete.includes('=')) {
+          if (carry) throw Error('Data after Base64 padding');
+          padded = true;
+        }
+        // The native decoder validates complete quartets itself. Normalize
+        // the last partial quartet and mixed Base64URL input when needed.
+        if (Uint8Array.fromBase64) {
+          const remainder = complete.length%4;
+          if (remainder===1) throw Error('Base64 length is invalid');
+          const input64 = remainder ? complete+'='.repeat(4-remainder) : complete;
+          if (!/[-_]/.test(complete)) return Uint8Array.fromBase64(input64);
+          if (!/[+/]/.test(complete)) return Uint8Array.fromBase64(input64,{alphabet:'base64url'});
+        }
+        return fromBase64(normalizeBase64Input(complete));
+      }
+      try {
+        const encoder = new TextEncoder();
+        const encoded = encode ? new Uint8Array(4*Math.ceil(Math.min(block,file.size)/3)) : null;
+        let offset = 0;
+        for await (const bytes of blocks()) {
+          const end = offset+bytes.length;
+          const last = end===file.size;
+          if (encode) {
+            inspect(bytes,last);
+            const text = encodeBytes(bytes,alphabet,padding);
+            const {written} = encoder.encodeInto(text,encoded);
+            output.push(new Blob([encoded.subarray(0,written)]));
+          } else {
+            const decoded = decodeBlock(bytes,offset,last);
+            inspect(decoded,last);
+            output.push(new Blob([decoded]));
+          }
+          offset=end;
+          self.postMessage({progress:end/file.size});
+        }
+        if (offset!==file.size) throw Error('File changed while reading');
+        const result = new Blob(output,{type:!encode && binary?'application/octet-stream':'text/plain;charset=utf-8'});
+        const compact = compactParts ? new Blob(compactParts,{type:'text/plain'}) : null;
+        self.postMessage({result,compact,binary,characters});
+      } catch (error) {
+        self.postMessage({error:error.message});
+      }
+    }
+
+    const LARGE_PASTE = 8*1024*1024;
+    const fileInput = document.getElementById('fileInput');
+    const fileBar = document.getElementById('fileBar');
+    const fileInfo = document.getElementById('fileInfo');
+    const progress = document.getElementById('progress');
+    const cancelBtn = document.getElementById('cancelBtn');
+    const download = document.getElementById('download');
+    const pageTools = document.getElementById('pageTools');
+    const pageNo = document.getElementById('pageNo');
+    const previous = document.getElementById('previous');
+    const next = document.getElementById('next');
+    const leftNote = document.getElementById('leftNote');
+    const leftTitle = document.getElementById('leftTitle');
+    let job = null;
+
+    function releaseFile() {
+      if (!job) return;
+      job.worker?.terminate();
+      job.finish?.();
+      job=null;
+      fileBar.hidden=true;
+      els.left.readOnly=els.right.readOnly=false;
+      leftNote.textContent='UTF-8 text characters';
+      leftTitle.textContent='Text';
+    }
+    function byteSize(size) {
+      return size<1048576 ? size.toLocaleString('en-US')+' B' : (size/1048576).toFixed(2)+' MiB';
+    }
+    function formatHex(bytes,start) {
+      const lines=[];
+      const width=els.left.clientWidth<500?8:16;
+      for (let i=0;i<bytes.length;i+=width) {
+        const row=bytes.subarray(i,i+width);
+        const hex=Array.from(row,b=>b.toString(16).padStart(2,'0')).join(' ');
+        lines.push((start+i).toString(16).padStart(8,'0')+'  '+hex);
+      }
+      return lines.join('\n');
+    }
+    async function showPage(number) {
+      const doc=job;
+      if (!doc?.result) return;
+      const id=++doc.request;
+      const page=Math.min(doc.pages-1,Math.max(0,Math.trunc(number)||0));
+      const start=page*doc.step, end=start+doc.step;
+      // Include a few extra bytes so a Unicode character at a page boundary
+      // is displayed in full on exactly one page.
+      const [buffer,encoded]=await Promise.all([
+        doc.left.slice(start,end+3).arrayBuffer(),
+        doc.right.slice(start/3*4,end/3*4).text()
+      ]);
+      if (doc!==job || id!==doc.request) return;
+      const bytes=new Uint8Array(buffer);
+      let plain;
+      if (doc.binary) plain=formatHex(bytes.subarray(0,doc.step),start);
+      else {
+        let a=0, b=Math.min(bytes.length,doc.step);
+        while ((bytes[a]&192)===128) a++;
+        while ((bytes[b]&192)===128) b++;
+        plain=decoder.decode(bytes.subarray(a,b));
+      }
+      els.left.value=plain;
+      els.right.value=encoded;
+      for (const editor of [els.left,els.right]) editor.scrollTop=editor.scrollLeft=0;
+      doc.page=page;
+      pageNo.value=page+1;
+      pageNo.max=doc.pages;
+      document.getElementById('pageCount').textContent='/ '+doc.pages.toLocaleString('en-US');
+      previous.disabled=!page;
+      next.disabled=page+1===doc.pages;
+      pageTools.hidden=doc.pages===1;
+    }
+    function failure(doc,message) {
+      if (doc!==job) return;
+      doc.worker?.terminate();
+      doc.worker=null;
+      doc.result=null;
+      state.valid=false;
+      cancelBtn.hidden=progress.hidden=pageTools.hidden=true;
+      fileInfo.textContent=doc.name+' · '+message;
+      setStatus(els.summaryStatus,'Conversion failed','error');
+      setStatus(doc.side==='left'?els.leftStatus:els.rightStatus,'Check source file','error');
+      updateControls();
+      doc.finish?.();
+    }
+    function openSource(file,side,options={}) {
+      if (!file) return;
+      clearAll();
+      const encode=side==='left';
+      const doc=job={name:options.name || file.name || 'Pasted input',side,request:0,textOnly:!!options.textOnly};
+      state.source=side;
+      state.valid=false;
+      els.left.readOnly=els.right.readOnly=true;
+      fileBar.hidden=cancelBtn.hidden=progress.hidden=false;
+      pageTools.hidden=true;
+      progress.value=0;
+      fileInfo.textContent=doc.name+' · '+byteSize(file.size);
+      setStatus(els.summaryStatus,encode?'Encoding…':'Decoding…','info');
+      els.sourceChip.textContent='Source: '+side;
+      els.directionChip.textContent=encode?'Direction: left → right':'Direction: right → left';
+      updateControls();
+      saveStateNow();
+      const code=[toBase64,fromBase64,encodeBytes,normalizeBase64Input,'self.onmessage = '+convertFile].join('\n');
+      const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+      try { doc.worker=new Worker(url); }
+      catch (error) { failure(doc,error.message); return; }
+      finally { URL.revokeObjectURL(url); }
+      doc.worker.onerror=event=>failure(doc,event.message || 'File worker failed');
+      doc.worker.onmessage=async({data})=>{
+        if (job!==doc) return;
+        if (data.progress!==undefined) { progress.value=data.progress; return; }
+        if (data.error) { failure(doc,data.error); return; }
+        doc.worker.terminate();
+        doc.worker=null;
+        doc.result=data.result;
+        doc.left=encode ? file : data.result;
+        doc.right=encode ? data.result : data.compact || file;
+        doc.binary=data.binary;
+        doc.characters=data.characters;
+        doc.step=doc.binary?3072:12288;
+        doc.pages=Math.max(1,Math.ceil(doc.left.size/doc.step));
+        try {
+          await showPage(0);
+          if (doc!==job) return;
+          cancelBtn.hidden=progress.hidden=true;
+          fileInfo.textContent=doc.name+' · '+byteSize(file.size)+' → '+byteSize(doc.result.size)+' · Read-only preview';
+          leftTitle.textContent=doc.binary?'Hex':'Text';
+          leftNote.textContent=doc.binary?'Binary bytes':'UTF-8 text characters';
+          setStatus(els.leftStatus,doc.binary?'Binary file':'UTF-8 text','ok');
+          setStatus(els.rightStatus,data.compact?'Whitespace removed':'Base64','ok');
+          setStatus(els.summaryStatus,'Download saves the complete result','ok');
+          state.valid=true;
+          updateControls();
+          doc.finish();
+          doc.finish=null;
+        } catch (error) { failure(doc,error.message); }
+      };
+      doc.done=new Promise(resolve=>{
+        doc.finish=resolve;
+        doc.worker.postMessage({file,side,alphabet:state.alphabet,padding:state.padding,textOnly:doc.textOnly});
+      });
+      return doc.done;
+    }
+
+    function downloadResult() {
+      const encode=state.source==='left';
+      const value=encode ? els.right.value : els.left.value;
+      const blob=job?.result || new Blob([value],{type:'text/plain;charset=utf-8'});
+      const name=job?.name || 'text';
+      const link=document.createElement('a');
+      link.href=URL.createObjectURL(blob);
+      link.download=name+(encode ? (state.alphabet==='url'?'.base64url':'.base64') : job?.binary?'.decoded.bin':'.decoded.txt');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    }
+    function navigate(number) {
+      const doc=job;
+      showPage(number).catch(error=>failure(doc,error.message));
+    }
+    for (const side of ['left','right']) {
+      const editor=els[side];
+      document.getElementById('open-'+side).onclick=()=>{
+        fileInput.dataset.side=side;
+        fileInput.value='';
+        fileInput.click();
+      };
+      editor.addEventListener('dragover',event=>{
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        editor.classList.add('drop-target');
+      });
+      editor.addEventListener('dragleave',()=>editor.classList.remove('drop-target'));
+      editor.addEventListener('drop',event=>{
+        editor.classList.remove('drop-target');
+        const file=event.dataTransfer.files[0];
+        if (!file) return;
+        event.preventDefault();
+        void openSource(file,side);
+      });
+      editor.addEventListener('paste',event=>{
+        const text=event.clipboardData?.getData('text/plain');
+        if (!text || (!job && editor.value.length+text.length<LARGE_PASTE)) return;
+        event.preventDefault();
+        const parts=job ? [text] : [editor.value.slice(0,editor.selectionStart),text,editor.value.slice(editor.selectionEnd)];
+        void openSource(new Blob(parts),side,{textOnly:true});
+      });
+    }
+    fileInput.onchange=()=>openSource(fileInput.files[0],fileInput.dataset.side);
+    download.onclick=downloadResult;
+    previous.onclick=()=>navigate(job.page-1);
+    next.onclick=()=>navigate(job.page+1);
+    pageNo.onchange=()=>navigate(pageNo.valueAsNumber-1);
+    pageNo.onkeydown=event=>{ if (event.key==='Enter') pageNo.blur(); };
+    cancelBtn.onclick=()=>{ clearAll(); setStatus(els.summaryStatus,'Cancelled'); };
+    document.addEventListener('keydown',event=>{
+      if (event.key==='Escape' && job && !cancelBtn.hidden) cancelBtn.click();
+    });
 
     function setStatus(el, text, type = '') {
       el.textContent = text;
@@ -436,9 +780,11 @@
       els.paddingBtn.textContent = state.padding ? 'Padding On' : 'Padding Off';
       els.alphabetValue.textContent = state.alphabet === 'std' ? 'Base64' : 'Base64URL';
       els.paddingValue.textContent = state.padding ? 'On' : 'Off';
-      els.leftLength.textContent = String(els.left.value.length);
-      els.rightLength.textContent = String(els.right.value.length);
-      els.copyBtn.disabled = !els.right.value;
+      els.leftLength.textContent = String(job ? (job.binary ? job.left.size : job.characters || 0) : els.left.value.length);
+      els.rightLength.textContent = String(job ? job.right?.size || 0 : els.right.value.length);
+      els.copyBtn.disabled = !state.valid || !els.right.value;
+      download.disabled = !state.valid || !(job?.result || els[state.source].value);
+      for (const button of [els.alphabetStdBtn,els.alphabetUrlBtn,els.paddingBtn]) button.disabled = !!job && !state.valid;
     }
 
     function toBase64(bytes) {
@@ -452,6 +798,7 @@
     }
 
     function fromBase64(base64) {
+      if (Uint8Array.fromBase64) return Uint8Array.fromBase64(base64);
       const binary = atob(base64);
       const out = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
@@ -459,10 +806,16 @@
     }
 
     function encodeText(text) {
-      const bytes = encoder.encode(text);
+      return encodeBytes(encoder.encode(text),state.alphabet,state.padding);
+    }
+
+    function encodeBytes(bytes,alphabet,padding) {
+      if (bytes.toBase64) return bytes.toBase64({
+        alphabet:alphabet==='url' ? 'base64url' : 'base64', omitPadding:!padding
+      });
       let out = toBase64(bytes);
-      if (state.alphabet === 'url') out = out.replace(/\+/g, '-').replace(/\//g, '_');
-      if (!state.padding) out = out.replace(/=+$/g, '');
+      if (alphabet === 'url') out = out.replace(/\+/g, '-').replace(/\//g, '_');
+      if (!padding) out = out.replace(/=+$/g, '');
       return out;
     }
 
@@ -484,15 +837,22 @@
     }
 
     function saveStateNow() {
+      if (job || els[state.source].value.length>=LARGE_PASTE) {
+        try { localStorage.setItem(STORAGE_KEY,JSON.stringify({alphabet:state.alphabet,padding:state.padding})); } catch {}
+        return;
+      }
       const payload = {
-        left: els.left.value,
-        right: els.right.value,
+        source: state.source,
+        [state.source]: els[state.source].value,
         alphabet: state.alphabet,
         padding: state.padding
       };
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch {}
+      } catch {
+        try { localStorage.removeItem(STORAGE_KEY); } catch {}
+        setStatus(els.summaryStatus, 'Unable to save input. Copy your work before reloading.', 'warn');
+      }
     }
 
     function scheduleSave() {
@@ -507,12 +867,18 @@
         const saved = JSON.parse(raw);
         if (typeof saved.left === 'string') els.left.value = saved.left;
         if (typeof saved.right === 'string') els.right.value = saved.right;
+        state.source = saved.source === 'right' || (!saved.source && saved.right) ? 'right' : 'left';
         if (saved.alphabet === 'std' || saved.alphabet === 'url') state.alphabet = saved.alphabet;
         if (typeof saved.padding === 'boolean') state.padding = saved.padding;
       } catch {}
     }
 
     function clearAll() {
+      releaseFile();
+      fileInput.value='';
+      clearTimeout(state.timer);
+      state.source = 'left';
+      state.valid = true;
       state.syncing = true;
       els.left.value = '';
       els.right.value = '';
@@ -527,6 +893,14 @@
     }
 
     async function copyRight() {
+      if (job?.right) {
+        try {
+          const content=job.right.slice(0,job.right.size,'text/plain');
+          await navigator.clipboard.write([new ClipboardItem({'text/plain':content})]);
+          setStatus(els.rightStatus,'Base64 copied','ok');
+        } catch { setStatus(els.rightStatus,'Clipboard unavailable','error'); }
+        return;
+      }
       if (!els.right.value) return;
       try {
         await navigator.clipboard.writeText(els.right.value);
@@ -538,7 +912,10 @@
 
     function updateFromLeft() {
       if (state.syncing) return;
+      state.source = 'left';
+      state.valid = true;
       const text = els.left.value;
+      if (text.length>=LARGE_PASTE) return openSource(new Blob([text]),'left',{textOnly:true});
       updateControls();
 
       if (!text) {
@@ -566,6 +943,8 @@
         els.sourceChip.textContent = 'Source: left text';
         els.directionChip.textContent = 'Direction: left → right';
       } catch (error) {
+        state.valid = false;
+        els.right.value = '';
         setStatus(els.leftStatus, 'Encoding failed', 'error');
         setStatus(els.rightStatus, error.message, 'error');
         setStatus(els.summaryStatus, 'Encoding error', 'error');
@@ -577,7 +956,10 @@
 
     function updateFromRight() {
       if (state.syncing) return;
+      state.source = 'right';
+      state.valid = true;
       const text = els.right.value;
+      if (text.length>=LARGE_PASTE) return openSource(new Blob([text]),'right',{textOnly:true});
       updateControls();
 
       if (!text) {
@@ -605,6 +987,8 @@
         els.sourceChip.textContent = 'Source: right encoded';
         els.directionChip.textContent = 'Direction: right → left';
       } catch (error) {
+        state.valid = false;
+        els.left.value = '';
         setStatus(els.leftStatus, 'Decode failed', 'warn');
         setStatus(els.rightStatus, error.message, 'error');
         setStatus(els.summaryStatus, 'Decoding error', 'error');
@@ -614,43 +998,38 @@
       scheduleSave();
     }
 
-    let leftTimer = null;
-    let rightTimer = null;
-
-    function scheduleUpdateFromLeft() {
-      clearTimeout(leftTimer);
-      leftTimer = setTimeout(updateFromLeft, 100);
+    function scheduleConversion(source) {
+      state.source = source;
+      clearTimeout(state.timer);
+      els.copyBtn.disabled = download.disabled = true;
+      state.timer = setTimeout(source === 'left' ? updateFromLeft : updateFromRight, 100);
     }
 
-    function scheduleUpdateFromRight() {
-      clearTimeout(rightTimer);
-      rightTimer = setTimeout(updateFromRight, 100);
+    function changeEncoding(settings) {
+      if (job) {
+        if (!job.result) return;
+        Object.assign(state,settings);
+        return openSource(job.left,'left',{name:job.name,textOnly:job.textOnly});
+      }
+      clearTimeout(state.timer);
+      if (state.source === 'right') updateFromRight();
+      Object.assign(state, settings);
+      if (state.valid) updateFromLeft();
+      else updateControls();
     }
 
-    els.left.addEventListener('input', scheduleUpdateFromLeft);
-    els.right.addEventListener('input', scheduleUpdateFromRight);
-    els.alphabetStdBtn.addEventListener('click', () => {
-      state.alphabet = 'std';
-      updateControls();
-      updateFromLeft();
-    });
-    els.alphabetUrlBtn.addEventListener('click', () => {
-      state.alphabet = 'url';
-      updateControls();
-      updateFromLeft();
-    });
-    els.paddingBtn.addEventListener('click', () => {
-      state.padding = !state.padding;
-      updateControls();
-      updateFromLeft();
-    });
+    els.left.addEventListener('input', () => scheduleConversion('left'));
+    els.right.addEventListener('input', () => scheduleConversion('right'));
+    els.alphabetStdBtn.addEventListener('click', () => changeEncoding({ alphabet: 'std' }));
+    els.alphabetUrlBtn.addEventListener('click', () => changeEncoding({ alphabet: 'url' }));
+    els.paddingBtn.addEventListener('click', () => changeEncoding({ padding: !state.padding }));
     els.copyBtn.addEventListener('click', copyRight);
     els.clearBtn.addEventListener('click', clearAll);
     window.addEventListener('beforeunload', saveStateNow);
 
     restoreState();
     updateControls();
-    if (els.right.value.trim()) updateFromRight();
+    if (state.source === 'right') updateFromRight();
     else updateFromLeft();
   </script>
 </body>

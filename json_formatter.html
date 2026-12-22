@@ -396,6 +396,29 @@
         min-height: 46vh;
       }
     }
+    .file-pages, #pageTools, .page-status, .page-controls {
+      display:flex; flex-wrap:wrap; align-items:center; gap:8px;
+    }
+    .file-pages {
+      padding:10px 20px; margin-bottom:8px; background:#f8fafc; border-block:1px solid var(--border);
+      color:#475569; font-size:13px; justify-content:space-between;
+    }
+    .file-pages[hidden], .file-pages [hidden] { display:none; }
+    .page-status { flex:1 1 270px; overflow-wrap:anywhere; }
+    #fileStage { font-weight:500; }
+    .file-pages input {
+      font:inherit; border:1px solid #cbd5e1; border-radius:8px; color:inherit;
+      background:white; padding:7px; min-height:34px;
+    }
+    #pageNumber { width:7em; font-variant-numeric:tabular-nums; }
+    #findText { width:min(240px, 60vw); }
+    #stopLarge { color:#b91c1c; }
+    .file-pages:not([hidden]) + .layout .line-numbers { min-width:90px; width:90px; }
+    .file-pages:not([hidden]) + .layout .scroll-sync:not(.wrap-enabled) { grid-template-columns:90px minmax(0,1fr); }
+    @media (max-width:560px) {
+      .file-pages { padding:8px 10px; }
+      .page-controls { gap:5px; }
+    }
   </style>
 </head>
 <body>
@@ -432,6 +455,25 @@
       </div>
     </div>
 
+    <section class="file-pages" id="filePages" aria-label="Просмотр большого файла" hidden>
+      <div class="page-status">
+        <strong id="fileStage" role="status"></strong>
+        <button id="stopLarge" class="action-btn" type="button" title="Остановить (Esc)">Отмена</button>
+        <button id="saveOriginal" class="action-btn" type="button" hidden>Скачать исходный JSON</button>
+      </div>
+      <div id="pageTools" hidden>
+        <div class="page-controls">
+          <button id="previousPage" class="icon-btn" type="button" aria-label="Предыдущая страница"><span class="btn-icon"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></span></button>
+          <label>Страница <input type="number" min="1" id="pageNumber"></label>
+          <span id="pageTotal"></span>
+          <button id="nextPage" class="icon-btn" type="button" aria-label="Следующая страница"><span class="btn-icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span></button>
+        </div>
+        <form class="page-controls" id="fileSearch" role="search">
+          <input type="search" id="findText" aria-label="Поиск по всему JSON" maxlength="512" placeholder="Поиск по всему JSON" required>
+          <button type="submit" class="icon-btn" title="Найти далее (Enter)" aria-label="Найти далее"><span class="btn-icon"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg></span></button>
+        </form>
+      </div>
+    </section>
     <div class="layout" id="layout">
       <div class="panel" id="jsonPanel">
         <div class="panel-header">
@@ -492,48 +534,68 @@
     const STORAGE_KEY = 'json_formatter_state_v16';
     const SAVE_DEBOUNCE_MS = 250;
     const LARGE_TEXT_THRESHOLD = 1_500_000;
-    const TREE_AUTO_HIDE_LINE_THRESHOLD = 10_000;
-    const MASSIVE_NODE_THRESHOLD = 2000;
-    const FORMAT_WORKER_SCRIPT = `
-      self.onmessage = event => {
-        const { text, includeParsed } = event.data || {};
-        const isPrimitive = value => value === null || ['string', 'number', 'boolean'].includes(typeof value);
-        const formatPrimitive = value => {
-          if (typeof value === 'string') return JSON.stringify(value);
-          if (value === null) return 'null';
-          return String(value);
-        };
-        const isNumberArray = arr => Array.isArray(arr) && arr.every(v => typeof v === 'number' && Number.isFinite(v));
-        const repeatIndent = (level, indent = '  ') => indent.repeat(level);
-        const formatCustom = (value, level = 0) => {
-          const current = repeatIndent(level);
-          const next = repeatIndent(level + 1);
-          if (value === null || typeof value !== 'object') return formatPrimitive(value);
-          if (Array.isArray(value)) {
-            if (value.length === 0) return '[]';
-            if (isNumberArray(value)) return '[ ' + value.map(v => formatPrimitive(v)).join(', ') + ' ]';
-            const allPrimitives = value.every(v => isPrimitive(v));
-            if (allPrimitives) {
-              const inline = '[ ' + value.map(v => formatPrimitive(v)).join(', ') + ' ]';
-              if (inline.length <= 120) return inline;
-            }
-            const items = value.map(item => \`\${next}\${formatCustom(item, level + 1)}\`);
-            return '[\\n' + items.join(',\\n') + '\\n' + current + ']';
-          }
-          const entries = Object.entries(value);
-          if (entries.length === 0) return '{}';
-          const lines = entries.map(([key, val]) => \`\${next}\${JSON.stringify(key)}: \${formatCustom(val, level + 1)}\`);
-          return '{\\n' + lines.join(',\\n') + '\\n' + current + '}';
-        };
-        try {
-          const parsed = JSON.parse(text);
-          const formatted = formatCustom(parsed);
-          self.postMessage({ ok: true, formatted, parsed: includeParsed ? parsed : null });
-        } catch (error) {
-          self.postMessage({ ok: false, error: error.message || String(error) });
+    function readJson(text) {
+      JSON.parse(text);
+      const tokens = text.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]|[^\s,:\[\]{}"]+/g);
+      const next = () => tokens.next().value[0];
+      function read(token) {
+        if (token === '[') {
+          const values = [];
+          for (let item = next(); item !== ']'; item = next()) values.push(read(item));
+          return values;
         }
-      };
-    `;
+        if (token !== '{') return token;
+        const object = new Map();
+        for (let item = next(); item !== '}'; item = next()) {
+          const key = JSON.parse(item);
+          if (object.has(key)) throw new Error('Повторяющийся ключ JSON. Исходный текст сохранён. Ключ ' + item);
+          object.set(key, read(next()));
+        }
+        return object;
+      }
+      return read(next());
+    }
+    const TREE_NODE_LIMIT = 1000;
+    const TREE_PAGE_SIZE = 100;
+    const INLINE_LIMIT = 120;
+
+    function inlineArray(value) {
+      return Array.isArray(value) && value.length <= INLINE_LIMIT &&
+        value.every(item => typeof item === 'string') && value.join(', ').length + 4 <= INLINE_LIMIT;
+    }
+
+    function formatWorker(event) {
+      const { id, text, includeParsed } = event.data;
+      let nodes = 0;
+      function format(value, indent = '') {
+        nodes++;
+        if (typeof value === 'string') return value;
+        const array = Array.isArray(value);
+        if (array && !value.length) return '[]';
+        if (inlineArray(value)) return '[ ' + value.join(', ') + ' ]';
+        const child = indent + '  ';
+        const lines = array
+          ? value.map(item => child + format(item, child))
+          : Array.from(value, ([key, item]) => child + JSON.stringify(key) + ': ' + format(item, child));
+        if (!lines.length) return '{}';
+        return (array ? '[\n' : '{\n') + lines.join(',\n') + '\n' + indent + (array ? ']' : '}');
+      }
+      try {
+        // Leaves are original JSON tokens, including the quotes on strings.
+        const parsed = readJson(text);
+        const formatted = format(parsed);
+        self.postMessage({id, ok: true, formatted, nodes, parsed: includeParsed ? parsed : null});
+      } catch (error) {
+        self.postMessage({id, ok: false, error: error.message});
+      }
+    }
+
+    const FORMAT_WORKER_SCRIPT = [
+      'const INLINE_LIMIT = ' + INLINE_LIMIT + ';',
+      readJson.toString(), inlineArray.toString(), 'self.onmessage = ' + formatWorker.toString()
+    ].join('\n');
+    let requestId = 0;
+    const pageSizes = new Map();
 
     const state = {
       parsed: null,
@@ -587,6 +649,500 @@
       collapseBtn: document.getElementById('collapseBtn'),
     };
 
+    // Large documents never cross the worker boundary as an object tree or a
+    // single formatted string. A byte index gives random access to the output.
+    function largeFormatWorker({data: {source,inlineLimit}}) {
+      const blockSize = 2 * 1024 * 1024;
+      const reader = new FileReaderSync();
+      let decoder;
+      let offset = 0, base = 0, pos = 0, input = '';
+      const total = source.size;
+      function refill() {
+        if (offset >= total) return false;
+        base += pos;
+        input = input.slice(pos);
+        pos = 0;
+        const bytes = reader.readAsArrayBuffer(source.slice(offset,offset+blockSize));
+        if (!decoder) {
+          const [a,b] = new Uint8Array(bytes);
+          const encoding = a===255 && b===254 ? 'utf-16le' : a===254 && b===255 ? 'utf-16be' : 'utf-8';
+          decoder = new TextDecoder(encoding,{fatal:true});
+        }
+        offset += bytes.byteLength;
+        input += decoder.decode(bytes,{stream:offset<total});
+        self.postMessage({progress:offset/total});
+        return true;
+      }
+      function fail(reason) {
+        throw Error(reason+' · символ '+(base+pos+1).toLocaleString('ru-RU'));
+      }
+      function peek() {
+        do {
+          while (pos<input.length) {
+            const c = input.charCodeAt(pos);
+            if (c!==32 && c!==10 && c!==13 && c!==9) return input[pos];
+            pos++;
+          }
+        } while (refill());
+        return '';
+      }
+
+      const special = /["\\\x00-\x1f]/g;
+      const escape = /\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})/y;
+      function quoted(emit) {
+        let start = pos++, parts;
+        function savePart(end) {
+          const piece = input.slice(start,end);
+          if (emit) emit(piece);
+          else (parts ??= []).push(piece);
+        }
+        for (;;) {
+          special.lastIndex = pos;
+          const match = special.exec(input);
+          if (match) {
+            pos = match.index;
+            if (match[0] === '"') {
+              const end = input.slice(start,++pos);
+              if (!parts) return end;
+              parts.push(end);
+              return parts.join('');
+            }
+            if (match[0] !== '\\') fail('Управляющий символ в строке');
+            if (pos+6>input.length && offset<total) {
+              savePart(pos);
+              refill();
+              start = 0;
+            }
+            escape.lastIndex = pos;
+            if (!escape.test(input)) fail('Некорректная escape-последовательность');
+            pos = escape.lastIndex;
+          } else {
+            savePart(input.length);
+            pos = input.length;
+            if (!refill()) fail('Незакрытая строка');
+            start = 0;
+          }
+        }
+      }
+      const keyword = /true|false|null/y;
+      const digits = /\d+/y;
+      function primitive(ch,emit) {
+        if (ch === '"') return quoted(emit);
+        if (input.length-pos<6) refill();
+        if (ch==='t' || ch==='n' || ch==='f') {
+          keyword.lastIndex = pos;
+          if (!keyword.test(input)) fail('Ожидалось значение JSON');
+          const start = pos;
+          pos = keyword.lastIndex;
+          return input.slice(start,pos);
+        }
+        // Keep number spelling verbatim, even for tokens longer than a block.
+        let start = pos;
+        function advanceBlock() {
+          if (pos<input.length || offset===total) return false;
+          emit(input.slice(start));
+          refill();
+          start = 0;
+          return true;
+        }
+        function readDigits() {
+          let required = true;
+          do {
+            digits.lastIndex = pos;
+            if (!digits.test(input)) {
+              if (required) fail('Ожидалась цифра');
+              return;
+            }
+            required = false;
+            pos = digits.lastIndex;
+          } while (advanceBlock());
+        }
+        if (ch==='-') pos++;
+        if (input[pos]==='0') pos++;
+        else readDigits();
+        if (input[pos]==='.') {
+          pos++;
+          advanceBlock();
+          readDigits();
+        }
+        if (input[pos]==='e' || input[pos]==='E') {
+          pos++;
+          advanceBlock();
+          if (input[pos]==='+' || input[pos]==='-') { pos++; advanceBlock(); }
+          readDigits();
+        }
+        return input.slice(start,pos);
+      }
+
+      const encoder = new TextEncoder();
+      const chunks = [], blocks = [], starts = [], lines = [], continued = [];
+      let length = 0, line = 1, bytes = 0, page = '', pending = 0;
+      let first = 1, continuation = false;
+      function flushBlock() {
+        if (chunks.length) blocks.push(new Blob(chunks));
+        chunks.length = 0;
+        pending = 0;
+      }
+      function flushPage(nextContinues) {
+        if (!page) return;
+        starts.push(bytes);
+        lines.push(first);
+        continued.push(continuation);
+        const chunk = encoder.encode(page);
+        chunks.push(chunk);
+        bytes += chunk.length;
+        pending += chunk.length;
+        if (pending >= blockSize) flushBlock();
+        page = '';
+        first = line;
+        continuation = nextContinues;
+      }
+      function write(text) {
+        length += text.length;
+        if (page.length+text.length<=65536) { page+=text; return; }
+        // Keep normal lines together. Split very long literals without splitting
+        // a UTF-16 surrogate pair between two encoder calls.
+        if (page.endsWith('\n')) flushPage(false);
+        let at = 0;
+        while (at<text.length) {
+          let end = Math.min(text.length,at+65536-page.length);
+          if (end<text.length && end>at && /[\uD800-\uDBFF]/.test(text[end-1])) end--;
+          page += text.slice(at,end);
+          at = end;
+          if (at<text.length) flushPage(true);
+        }
+      }
+      function newline() {
+        page+='\n';
+        length++;
+        line++;
+        if (line-first>=200 || page.length>=60000) flushPage(false);
+      }
+      function value(indent,prefix) {
+        const ch = peek();
+        if (ch!=='{' && ch!=='[') {
+          write(prefix);
+          write(primitive(ch,write));
+          return;
+        }
+        if (indent.length>=1024) fail('Вложенность превышает 512 уровней');
+        const array = ch==='[', close = array ? ']' : '}';
+        pos++;
+        if (peek()===close) { pos++; write(prefix+ch+close); return; }
+        const keys = array ? null : new Set();
+        const child = indent+'  ';
+        let inline = array ? [] : null, width = 4;
+        function openArray() {
+          write(prefix+'[');
+          for (const token of inline) { newline(); write(child+token+','); }
+          inline = null;
+        }
+        function streamPart(text) {
+          if (inline) { openArray(); newline(); write(child); }
+          write(text);
+        }
+        if (!array) write(prefix+'{');
+        for (;;) {
+          const next = peek();
+          if (inline && next!=='{' && next!=='[') {
+            // Keep short inline values intact even when they cross a read boundary.
+            if (input.length-pos<=inlineLimit+6) refill();
+            const token = primitive(next,streamPart);
+            if (inline) width += token.length + (inline.length ? 2 : 0);
+            if (inline && width<=inlineLimit) inline.push(token);
+            else streamPart(token);
+          } else {
+            if (inline) openArray();
+            newline();
+            let label = child;
+            if (!array) {
+              if (next!=='"') fail('Ожидался ключ в двойных кавычках');
+              const key = JSON.parse(quoted());
+              if (keys.has(key)) fail('Повторяющийся ключ JSON '+JSON.stringify(key.slice(0,100)));
+              keys.add(key);
+              if (peek()!==':') fail('После ключа ожидается двоеточие');
+              pos++;
+              label += JSON.stringify(key)+': ';
+            }
+            value(child,label);
+          }
+          const separator = peek();
+          if (separator===close) { pos++; break; }
+          if (separator!==',') fail('Ожидалась запятая или '+close);
+          pos++;
+          if (!inline) write(',');
+        }
+        if (inline) write(prefix+'[ '+inline.join(', ')+' ]');
+        else { newline(); write(indent+close); }
+      }
+      try {
+        value('','');
+        if (peek()) fail('Лишние символы после JSON');
+        flushPage(false);
+        flushBlock();
+        const blob = new Blob(blocks,{type:'application/json;charset=utf-8'});
+        self.postMessage({blob,starts,lines,continued,lineCount:line,length});
+      } catch (error) {
+        self.postMessage({error:error.message,position:base+pos,context:input.slice(Math.max(0,pos-180),pos+180)});
+      }
+    }
+
+    const PAGED_THRESHOLD = 8 * 1024 * 1024;
+    const filePages = document.getElementById('filePages');
+    const fileStage = document.getElementById('fileStage');
+    const pageTools = document.getElementById('pageTools');
+    const stopLarge = document.getElementById('stopLarge');
+    const saveOriginal = document.getElementById('saveOriginal');
+    const findText = document.getElementById('findText');
+    const pageNumber = document.getElementById('pageNumber');
+    const previousPage = document.getElementById('previousPage');
+    const nextPage = document.getElementById('nextPage');
+    let large = null;
+
+    function leaveLarge() {
+      if (!large) return;
+      large.stop?.();
+      large = null;
+      els.editor.readOnly = false;
+      els.editor.value = '';
+      filePages.hidden = true;
+      findText.value = '';
+      els.expandBtn.title = 'Развернуть всё';
+      els.collapseBtn.title = 'Свернуть всё';
+      for (const button of [els.expandBtn,els.collapseBtn]) button.setAttribute('aria-label',button.title);
+    }
+    function cancelLarge() {
+      if (!large) return;
+      if (large.stop) {
+        large.stop();
+        saveOriginal.hidden = false;
+        finishProcessing(state.processing.token);
+        fileStage.textContent = 'Обработка отменена. Нажмите «Форматировать», чтобы повторить.';
+        setStatus('Отменено');
+      } else {
+        large.action++;
+        fileStage.textContent = large.caption;
+      }
+      stopLarge.hidden = true;
+    }
+    async function formatLarge(source) {
+      invalidateDocument();
+      const doc = large = {source,action:0,page:0};
+      state.fileName = source.name || '';
+      state.fileSize = source.size;
+      els.editor.readOnly = true;
+      els.editor.value = '';
+      updateLineNumbers(els.editorLineNumbers,'');
+      updateMeta();
+      saveStateNow();
+      filePages.hidden = stopLarge.hidden = false;
+      pageTools.hidden = saveOriginal.hidden = true;
+      fileStage.textContent = 'Чтение и форматирование JSON…';
+      const token = beginProcessing('Форматирование…');
+      const url = URL.createObjectURL(new Blob(['self.onmessage = ',largeFormatWorker.toString()],{type:'text/javascript'}));
+      try {
+        const data = await new Promise((resolve,reject)=>{
+          const worker = new Worker(url);
+          doc.stop = () => { worker.terminate(); doc.stop = null; resolve(null); };
+          worker.onerror = event => reject(Error(event.message || 'Ошибка обработки файла'));
+          worker.onmessage = ({data}) => {
+            if (data.progress !== undefined) {
+              const pct = Math.floor(data.progress*99);
+              fileStage.textContent = 'Форматирование JSON · '+pct+'%';
+              updateProcessing(token,data.progress*.99,fileStage.textContent);
+            } else resolve(data);
+          };
+          worker.postMessage({source,inlineLimit:INLINE_LIMIT});
+        });
+        if (doc!==large || !data) return;
+        doc.stop();
+        if (data.error) {
+          els.editor.value = data.context;
+          updateLineNumbers(els.editorLineNumbers,data.context);
+          throw Error(data.error);
+        }
+        doc.result = data;
+        els.expandBtn.title = 'Развернуть на странице';
+        els.collapseBtn.title = 'Свернуть на странице';
+        for (const button of [els.expandBtn,els.collapseBtn]) button.setAttribute('aria-label',button.title);
+        await showLargePage(0);
+        if (doc!==large) return;
+        pageTools.hidden = false;
+        updateButtons(true);
+        updateMeta();
+        setStatus('Только просмотр · '+formatBytes(data.blob.size),'ok');
+      } catch (error) {
+        if (doc!==large) return;
+        doc.result = null;
+        updateButtons(false);
+        fileStage.textContent = error.message;
+        saveOriginal.hidden = false;
+        setStatus('Не удалось отформатировать JSON','error');
+      } finally {
+        URL.revokeObjectURL(url);
+        doc.stop?.();
+        if (doc===large) {
+          stopLarge.hidden = true;
+          finishProcessing(token);
+          els.formatBtn.disabled = !!doc.result;
+        }
+      }
+    }
+
+    function renderLargeTree() {
+      if (!state.settings.showTreePanel) return;
+      const {rows,result,page} = large;
+      const fragment = document.createDocumentFragment(), numbers = [];
+      let hidden = Infinity;
+      for (const [index,row] of rows.entries()) {
+        if (row.depth>hidden) continue;
+        if (row.depth===hidden && row.close) { hidden=Infinity; continue; }
+        hidden = Infinity;
+        const collapsed = row.open && state.collapsed.has(String(index));
+        if (collapsed) hidden=row.depth;
+        const {line,content} = createTreeLine(Math.min(row.depth,16),String(index),row.key,row.open,collapsed);
+        if (row.open || row.close) {
+          const bracket = document.createElement('span');
+          bracket.className = 'node-bracket';
+          bracket.textContent = collapsed ? (row.value==='{' ? '{ … }' : '[ … ]') : row.value;
+          content.appendChild(bracket);
+        } else content.appendChild(createPrimitiveValueNode(row.value));
+        appendTrailingComma(content,row.comma);
+        fragment.appendChild(line);
+        numbers.push(result.lines[page]+index);
+      }
+      els.treeRoot.replaceChildren(fragment);
+      els.treeLineNumbers.firstElementChild.textContent = numbers.join('\n');
+      syncLineNumberScroll(els.treeLineNumbers,els.treeWrap);
+    }
+    function pageRow(raw,continued) {
+      // A page may start or end inside an exceptionally long JSON string.
+      if (continued) return {depth:0,value:raw,open:false};
+      const text = raw.trimStart();
+      const depth = (raw.length-text.length)/2;
+      const comma = text.endsWith(',');
+      const body = comma ? text.slice(0,-1) : text;
+      const match = /^("(?:[^"\\]|\\.)*"): /.exec(body);
+      const value = match ? body.slice(match[0].length) : body;
+      return {depth,comma,key:match ? JSON.parse(match[1]) : null,value,
+        open:value==='{' || value==='[',close:value==='}' || value===']'};
+    }
+    async function readRange(blob,start,end) {
+      // Slices can start with U+FEFF inside a string. Only the input decoder
+      // may strip a byte order mark.
+      return new TextDecoder('utf-8',{ignoreBOM:true}).decode(await blob.slice(start,end).arrayBuffer());
+    }
+    async function showLargePage(number,selection) {
+      const doc = large;
+      if (!doc?.result) return;
+      const request = ++doc.action;
+      const {blob,starts,lines,continued,lineCount} = doc.result;
+      const page = Math.max(0,Math.min(starts.length-1,Math.trunc(number)||0));
+      const end = starts[page+1] ?? blob.size;
+      const text = await readRange(blob,starts[page],Math.max(end,selection?.byteEnd || 0));
+      if (large!==doc || request!==doc.action) return;
+      stopLarge.hidden = true;
+      doc.page = page;
+      const visible = text.endsWith('\n') ? text.slice(0,-1) : text;
+      doc.rows = visible.split('\n').map((raw,i)=>pageRow(raw,i===0 && continued[page]));
+      state.collapsed.clear();
+      pageNumber.value = page+1;
+      pageNumber.max = starts.length;
+      document.getElementById('pageTotal').textContent = '/ '+starts.length.toLocaleString('ru-RU');
+      previousPage.disabled = page===0;
+      nextPage.disabled = page===starts.length-1;
+      els.editor.value = visible;
+      els.editor.scrollTop = els.editor.scrollLeft = els.treeWrap.scrollTop = els.treeWrap.scrollLeft = 0;
+      els.editorLineNumbers.firstElementChild.textContent = doc.rows.map((_,i)=>lines[page]+i).join('\n');
+      syncLineNumberScroll(els.editorLineNumbers,els.editor);
+      renderLargeTree();
+      const split = continued[page] || continued[page+1];
+      doc.caption = 'Строки '+lines[page].toLocaleString('ru-RU')+'–'+
+        (lines[page]+doc.rows.length-1).toLocaleString('ru-RU')+' из '+lineCount.toLocaleString('ru-RU')+
+        (split ? ' · фрагмент длинной строки' : '')+' · файл скачается целиком';
+      fileStage.textContent = doc.caption;
+      if (selection) {
+        els.editor.focus({preventScroll:true});
+        els.editor.setSelectionRange(selection.start,selection.end);
+        const before = visible.slice(0,selection.start);
+        if (!state.settings.wrapEnabled) {
+          const style = getComputedStyle(els.editor);
+          const ctx = document.createElement('canvas').getContext('2d');
+          ctx.font = style.fontSize+' '+style.fontFamily;
+          const column = ctx.measureText(before.slice(before.lastIndexOf('\n')+1)).width;
+          els.editor.scrollLeft = column-els.editor.clientWidth/3;
+          els.editor.scrollTop = (before.split('\n').length-1)*parseFloat(style.lineHeight)-els.editor.clientHeight/3;
+        }
+        syncEditorScrollToTree();
+        fileStage.textContent = doc.caption + ' · F3 — найти далее';
+      }
+    }
+
+    // Read several pages per lookup, keeping a short overlap for matches
+    // that straddle a boundary. A new search or page change cancels this one.
+    async function searchLarge() {
+      const doc = large, query = findText.value;
+      if (!doc?.result || !query) return;
+      const {blob,starts} = doc.result;
+      const request = ++doc.action;
+      const again = doc.last?.query===query && doc.last.page===doc.page;
+      const from = again ? doc.last.byte : starts[doc.page];
+      const encoder = new TextEncoder();
+      stopLarge.hidden = false;
+      fileStage.textContent = 'Поиск по всему документу…';
+      for (const [begin,limit] of [[from,blob.size],[0,from]]) {
+        let pos = begin, overlap = '';
+        while (pos<limit) {
+          let end = Math.min(blob.size,pos+1024*1024);
+          const bytes = new Uint8Array(await blob.slice(pos,end+4).arrayBuffer());
+          if (doc!==large || request!==doc.action) return;
+          while ((bytes[end-pos]&192)===128) end++;
+          const part = overlap+new TextDecoder('utf-8',{ignoreBOM:true}).decode(bytes.subarray(0,end-pos));
+          const found = part.indexOf(query);
+          if (found>=0) {
+            const byte = pos-encoder.encode(overlap).length+encoder.encode(part.slice(0,found)).length;
+            if (byte>=limit) break;
+            let lo=0, hi=starts.length;
+            while (lo+1<hi) {
+              const mid = Math.floor((lo+hi)/2);
+              if (starts[mid]<=byte) lo=mid; else hi=mid;
+            }
+            const start = (await readRange(blob,starts[lo],byte)).length;
+            if (doc!==large || request!==doc.action) return;
+            doc.last = {query,page:lo,byte:byte+encoder.encode(query).length};
+            if (!state.settings.showJsonPanel) els.toggleJsonBtn.click();
+            await showLargePage(lo,{start,end:start+query.length,byteEnd:doc.last.byte});
+            return;
+          }
+          let keep = Math.max(0,part.length-query.length+1);
+          if (keep && /[\uDC00-\uDFFF]/.test(part[keep])) keep--;
+          overlap = part.slice(keep);
+          pos = end;
+        }
+      }
+      stopLarge.hidden = true;
+      fileStage.textContent = 'Совпадений нет · '+doc.caption;
+    }
+    previousPage.onclick = () => showLargePage(large.page-1);
+    nextPage.onclick = () => showLargePage(large.page+1);
+    pageNumber.onchange = () => showLargePage(pageNumber.valueAsNumber-1);
+    pageNumber.onkeydown = event => { if (event.key==='Enter') pageNumber.blur(); };
+    document.getElementById('fileSearch').onsubmit = event => { event.preventDefault(); void searchLarge(); };
+    stopLarge.onclick = cancelLarge;
+    saveOriginal.onclick = () => downloadBlob(large.source,'original.json');
+    document.addEventListener('keydown',event=>{
+      if (!large) return;
+      if (event.key==='Escape' && !stopLarge.hidden) cancelLarge();
+      if (large.result && event.key==='F3' && findText.value) {
+        event.preventDefault();
+        void searchLarge();
+      }
+      if (large.result && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='f') {
+        event.preventDefault();
+        findText.select();
+      }
+    });
+
     function setStatus(text, type = '') {
       els.status.textContent = text;
       els.status.className = 'status' + (type ? ' ' + type : '');
@@ -608,7 +1164,8 @@
       const parts = [];
       if (state.fileName) parts.push(state.fileName);
       if (state.fileSize) parts.push(formatBytes(state.fileSize));
-      if (els.editor.value.length) parts.push(`${els.editor.value.length.toLocaleString('ru-RU')} chars`);
+      if (large?.result) parts.push(large.result.length.toLocaleString('ru-RU')+' символов');
+      else if (!large && els.editor.value.length) parts.push(`${els.editor.value.length.toLocaleString('ru-RU')} chars`);
       els.meta.textContent = parts.join(' • ');
     }
 
@@ -617,11 +1174,9 @@
       return String(text).split('\n').length;
     }
 
-    function shouldAutoHideTreeForText(text) {
-      return getLineCount(text) > TREE_AUTO_HIDE_LINE_THRESHOLD;
-    }
 
     function updateButtons(enabled) {
+      if (large) enabled = !!large.result;
       els.downloadBtn.disabled = !enabled;
       els.copyBtn.disabled = !enabled;
       els.expandBtn.disabled = !enabled || !state.settings.showTreePanel;
@@ -667,16 +1222,19 @@
       }
     }
 
-    function updateTreePanelVisibility() {
+    function updateTreePanelVisibility(restore = false) {
       els.layout.classList.toggle('tree-hidden', !state.settings.showTreePanel);
       els.toggleTreeBtn.classList.toggle('active', state.settings.showTreePanel);
       if (state.settings.showTreePanel) {
         els.toggleTreeBtn.title = 'Скрыть tree-панель';
         els.toggleTreeBtn.setAttribute('aria-label', 'Скрыть tree-панель');
-        if (state.parsed !== null) {
+        if (large) {
+          if (large.result) renderLargeTree();
+          updateButtons(!!large.result);
+        } else if (state.parsed !== null) {
           renderTreeRoot();
         } else if (els.editor.value.trim()) {
-          void parseAndFormat({ source: 'toggle-tree' });
+          void parseAndFormat({ source: restore ? 'restore' : 'toggle-tree' });
         }
       } else {
         els.toggleTreeBtn.title = 'Показать tree-панель';
@@ -760,7 +1318,9 @@
     function runFormatWorker(text, includeParsed) {
       return new Promise((resolve, reject) => {
         const worker = getFormatWorker();
+        const id = ++requestId;
         const handleMessage = event => {
+          if (event.data.id !== id) return;
           cleanup();
           const payload = event.data || {};
           if (payload.ok) resolve(payload);
@@ -776,64 +1336,16 @@
         };
         worker.addEventListener('message', handleMessage);
         worker.addEventListener('error', handleError);
-        worker.postMessage({ text, includeParsed });
+        worker.postMessage({ id, text, includeParsed });
       });
     }
 
-    function isPrimitive(value) {
-      return value === null || ['string', 'number', 'boolean'].includes(typeof value);
-    }
-
-    function formatPrimitive(value) {
-      if (typeof value === 'string') return JSON.stringify(value);
-      if (value === null) return 'null';
-      return String(value);
-    }
-
-    function isNumberArray(arr) {
-      return Array.isArray(arr) && arr.every(v => typeof v === 'number' && Number.isFinite(v));
-    }
-
-    function repeatIndent(level, indent = '  ') {
-      return indent.repeat(level);
-    }
-
-    function formatCustom(value, level = 0) {
-      const current = repeatIndent(level);
-      const next = repeatIndent(level + 1);
-
-      if (value === null || typeof value !== 'object') return formatPrimitive(value);
-
-      if (Array.isArray(value)) {
-        if (value.length === 0) return '[]';
-
-        if (isNumberArray(value)) {
-          return '[ ' + value.map(v => formatPrimitive(v)).join(', ') + ' ]';
-        }
-
-        const allPrimitives = value.every(v => isPrimitive(v));
-        if (allPrimitives) {
-          const inline = '[ ' + value.map(v => formatPrimitive(v)).join(', ') + ' ]';
-          if (inline.length <= 120) return inline;
-        }
-
-        const items = value.map(item => `${next}${formatCustom(item, level + 1)}`);
-        return '[\n' + items.join(',\n') + '\n' + current + ']';
-      }
-
-      const entries = Object.entries(value);
-      if (entries.length === 0) return '{}';
-
-      const lines = entries.map(([key, val]) => `${next}${JSON.stringify(key)}: ${formatCustom(val, level + 1)}`);
-      return '{\n' + lines.join(',\n') + '\n' + current + '}';
-    }
-
     function createPrimitiveValueNode(value) {
-      const type = value === null ? 'null' : typeof value;
-      const shown = type === 'string' ? JSON.stringify(value) : String(value);
+      const type = value.startsWith('"') ? 'string' : value === 'null' ? 'null' :
+        (value === 'true' || value === 'false') ? 'boolean' : 'number';
       const node = document.createElement('span');
       node.className = `node-value ${type}`;
-      node.textContent = shown;
+      node.textContent = value;
       return node;
     }
 
@@ -864,31 +1376,13 @@
       content.appendChild(close);
     }
 
-    function isInlineTreeArray(arr) {
-      if (!Array.isArray(arr) || arr.length === 0) return false;
-      if (isNumberArray(arr)) return true;
-      const allPrimitives = arr.every(v => isPrimitive(v));
-      if (!allPrimitives) return false;
-      const inline = '[ ' + arr.map(v => formatPrimitive(v)).join(', ') + ' ]';
-      return inline.length <= 120;
-    }
 
     function shortSummary(value) {
       if (Array.isArray(value)) return `#${value.length}`;
-      if (value && typeof value === 'object') return `#${Object.keys(value).length}`;
+      if (value && typeof value === 'object') return `#${value.size}`;
       return '';
     }
 
-    function getValueByPath(path) {
-      if (path === 'root') return state.parsed;
-      const parts = path.slice(5).split('.').filter(Boolean);
-      let current = state.parsed;
-      for (const part of parts) {
-        if (current == null) return undefined;
-        current = current[Array.isArray(current) ? Number(part) : part];
-      }
-      return current;
-    }
 
     function createIndent(line, level) {
       for (let i = 0; i < level; i++) {
@@ -1021,7 +1515,7 @@
         return;
       }
 
-      if (Array.isArray(value) && isInlineTreeArray(value)) {
+      if (Array.isArray(value) && inlineArray(value)) {
         appendInlineArray(content, value);
         appendTrailingComma(content, trailingComma);
         lines.push(line);
@@ -1032,19 +1526,32 @@
       lines.push(line);
       if (collapsed) return;
 
-      const entries = Array.isArray(value) ? value.map((item, index) => [index, item]) : Object.entries(value);
-      entries.forEach(([childKey, childValue], index) => {
-        const childPath = `${path}.${childKey}`;
-        const shownKey = Array.isArray(value) ? null : childKey;
-        appendValueLine(lines, childPath, shownKey, level + 1, childValue, index < entries.length - 1);
-      });
-
+      const size = pageSizes.get(path) || TREE_PAGE_SIZE;
+      const array = Array.isArray(value);
+      const count = array ? value.length : value.size;
+      const end = Math.min(count, size);
+      let index = 0;
+      for (const [key, item] of value.entries()) {
+        if (index >= end) break;
+        const childPath = path + '/' + String(key).replace(/~/g, '~0').replace(/\//g, '~1');
+        appendValueLine(lines, childPath, array ? null : key, level + 1, item, index < count - 1);
+        index++;
+      }
+      if (end < count) {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'action-btn';
+        more.textContent = 'Показать ещё ' + Math.min(TREE_PAGE_SIZE, count - end) + ' из ' + (count - end);
+        more.onclick = () => {
+          pageSizes.set(path, size + TREE_PAGE_SIZE);
+          renderTreeRoot();
+        };
+        lines.push(more);
+      }
       lines.push(createClosingLine(level, value, trailingComma));
     }
 
     function toggleNode(path) {
-      const value = getValueByPath(path);
-      if (!value || typeof value !== 'object') return;
       if (state.collapsed.has(path)) state.collapsed.delete(path);
       else state.collapsed.add(path);
       renderTreeRoot();
@@ -1052,6 +1559,7 @@
     }
 
     function renderTreeRoot() {
+      if (large?.result) return renderLargeTree();
       updateLineNumbersByCount(els.treeLineNumbers, 1, 'tree');
       if (!state.settings.showTreePanel) {
         els.treeRoot.innerHTML = '<div class="placeholder-text">Tree hidden</div>';
@@ -1081,98 +1589,45 @@
 
     function collapseAll() {
       state.collapsed.clear();
+      if (large?.result) {
+        large.rows.forEach((row,i)=>{ if (row.open) state.collapsed.add(String(i)); });
+        return renderLargeTree();
+      }
       if (state.parsed && typeof state.parsed === 'object') state.collapsed.add('root');
       renderTreeRoot();
       scheduleSave();
     }
 
     function expandAll() {
+      if (large?.result) { state.collapsed.clear(); return renderLargeTree(); }
       if (!state.parsed || typeof state.parsed !== 'object') return;
       state.collapsed.clear();
       renderTreeRoot();
       scheduleSave();
-      return;
-
-      if (els.editor.value.length > LARGE_TEXT_THRESHOLD) {
-        setStatus('JSON отформатирован. Полное раскрытие ограничено для больших данных.', 'ok');
-        scheduleSave();
-        return;
-      }
-
-      const root = els.treeRoot.querySelector('.tree-node[data-path="root"]');
-      const queue = root ? [root] : [];
-
-      function processBatch() {
-        let processed = 0;
-        while (queue.length && processed < 50) {
-          const node = queue.shift();
-          if (!node || node.dataset.isContainer !== 'true') continue;
-          node.dataset.collapsed = 'false';
-          ensureChildrenBuilt(node);
-          applyCollapsedState(node);
-
-          const value = getValueByPath(node.dataset.path);
-          const total = Array.isArray(value) ? value.length : Object.keys(value || {}).length;
-          if (total <= MASSIVE_NODE_THRESHOLD) {
-            const children = node.querySelector(':scope > .children');
-            if (children) {
-              for (const child of children.children) {
-                if (child.dataset.isContainer === 'true') queue.push(child);
-              }
-            }
-          }
-          processed++;
-        }
-
-        if (queue.length) requestAnimationFrame(processBatch);
-        else scheduleSave();
-      }
-
-      requestAnimationFrame(processBatch);
     }
 
-    function parseAndFormat() {
-      const text = els.editor.value.trim();
-      if (!text) {
-        state.parsed = null;
-        state.collapsed.clear();
-        renderTreeRoot();
-        setStatus('Пусто', '');
-        scheduleSave();
-        return;
-      }
-
-      try {
-        const parsed = JSON.parse(text);
-        const formatted = formatCustom(parsed);
-        state.parsed = parsed;
-        els.editor.value = formatted;
-        state.collapsed.clear();
-
-        if (typeof parsed === 'object' && parsed !== null && formatted.length > LARGE_TEXT_THRESHOLD) {
-          state.collapsed.add('root');
-        }
-
-        renderTreeRoot();
-        setStatus(
-          formatted.length > LARGE_TEXT_THRESHOLD
-            ? 'JSON отформатирован. Дерево стартует свёрнутым для больших данных.'
-            : 'JSON отформатирован.',
-          'ok'
-        );
-        scheduleSave();
-      } catch (err) {
-        state.parsed = null;
-        renderTreeRoot();
-        setStatus('Ошибка JSON: ' + err.message, 'error');
-      }
+    function invalidateDocument() {
+      leaveLarge();
+      finishProcessing(state.processing.token);
+      state.processing.token++;
+      state.parsed = null;
+      state.collapsed.clear();
+      pageSizes.clear();
+      renderTreeRoot();
+      setStatus(els.editor.value ? 'Нажмите «Форматировать», чтобы обновить дерево' : 'Пусто', '');
     }
-
     function nextFrame() {
       return new Promise(resolve => requestAnimationFrame(() => resolve()));
     }
 
     async function parseAndFormat(options = {}) {
+      if (large) {
+        if (!large.result && !state.processing.active) return formatLarge(large.source);
+        return;
+      }
+      if (els.editor.value.length >= PAGED_THRESHOLD) {
+        return formatLarge(new File([els.editor.value],state.fileName));
+      }
       const { source = 'manual' } = options;
       const text = els.editor.value.trim();
       if (!text) {
@@ -1186,12 +1641,6 @@
         return;
       }
 
-      const shouldAutoHideTree = shouldAutoHideTreeForText(text);
-      if (shouldAutoHideTree && state.settings.showTreePanel) {
-        state.settings.showTreePanel = false;
-        updateTreePanelVisibility();
-      }
-
       const token = beginProcessing(source === 'paste' ? 'Вставка и форматирование...' : 'Форматирование JSON...');
       try {
         await nextFrame();
@@ -1199,19 +1648,22 @@
         const workerResult = await runFormatWorker(text, state.settings.showTreePanel);
         if (!updateProcessing(token, 0.62, 'Применение результата...')) return;
         const formatted = workerResult.formatted;
-        els.editor.value = formatted;
-        updateLineNumbers(els.editorLineNumbers, formatted);
+        if (source !== 'restore') els.editor.value = formatted;
+        updateLineNumbers(els.editorLineNumbers, els.editor.value);
         syncLineNumberScroll(els.editorLineNumbers, els.editor);
-        state.collapsed.clear();
+        if (source !== 'restore') state.collapsed.clear();
+        pageSizes.clear();
         state.parsed = state.settings.showTreePanel ? workerResult.parsed : null;
 
-        if (state.settings.showTreePanel && typeof state.parsed === 'object' && state.parsed !== null && formatted.length > LARGE_TEXT_THRESHOLD) {
+        const large = workerResult.nodes > TREE_NODE_LIMIT || formatted.length > LARGE_TEXT_THRESHOLD;
+        if (large && (source !== 'restore' || !state.collapsed.size) && state.parsed && typeof state.parsed === 'object') {
           state.collapsed.add('root');
         }
 
         if (state.settings.showTreePanel) {
           if (!updateProcessing(token, 0.82, 'Построение tree view...')) return;
           await nextFrame();
+          if (token !== state.processing.token) return;
           renderTreeRoot();
         } else {
           els.treeRoot.innerHTML = '<div class="placeholder-text">Tree hidden</div>';
@@ -1219,18 +1671,13 @@
           updateMeta();
         }
 
-        setStatus(
-          formatted.length > LARGE_TEXT_THRESHOLD
-            ? 'JSON отформатирован. Дерево стартует свёрнутым для больших данных.'
-            : 'JSON отформатирован.',
-          'ok'
-        );
-        if (shouldAutoHideTree) {
-          setStatus(`JSON отформатирован. Tree view автоматически отключён: ${getLineCount(formatted).toLocaleString('ru-RU')} lines.`, 'ok');
-        }
+        setStatus(source === 'restore' ? 'Документ восстановлен' : large && state.settings.showTreePanel
+          ? 'JSON отформатирован. Дерево свёрнуто для больших данных.'
+          : 'JSON отформатирован.', 'ok');
         finishProcessing(token);
         scheduleSave();
       } catch (err) {
+        if (token !== state.processing.token) return;
         state.parsed = null;
         renderTreeRoot();
         updateLineNumbers(els.editorLineNumbers, els.editor.value);
@@ -1241,6 +1688,10 @@
     }
 
     function saveStateNow() {
+      if (large || els.editor.value.length > LARGE_TEXT_THRESHOLD) {
+        try { localStorage.setItem(STORAGE_KEY,JSON.stringify({settings:state.settings})); } catch {}
+        return;
+      }
       const payload = {
         text: els.editor.value,
         fileName: state.fileName,
@@ -1278,30 +1729,25 @@
           if (typeof saved.settings.showTreePanel === 'boolean') state.settings.showTreePanel = saved.settings.showTreePanel;
         }
 
-        if (shouldAutoHideTreeForText(els.editor.value)) {
-          state.settings.showTreePanel = false;
-        }
-
         updateWrap();
         updateJsonPanelVisibility();
-        updateTreePanelVisibility();
+        if (els.editor.value.trim() && !state.settings.showTreePanel) void parseAndFormat({ source: 'restore' });
+        updateTreePanelVisibility(true);
         updateMeta();
-
-        if (els.editor.value.trim()) {
-          try {
-            state.parsed = JSON.parse(els.editor.value);
-            renderTreeRoot();
-            setStatus('Восстановлено из localStorage', 'ok');
-          } catch {
-            setStatus('Восстановлен текст, но JSON невалиден', 'error');
-          }
-        }
       } catch {
         updateMeta();
       }
     }
 
     async function copyOutput() {
+      if (large?.result) {
+        try {
+          const blob = large.result.blob.slice(0,large.result.blob.size,'text/plain');
+          await navigator.clipboard.write([new ClipboardItem({'text/plain':blob})]);
+          setStatus('Весь JSON скопирован','ok');
+        } catch { setStatus('Буфер обмена недоступен. Скачайте файл.','error'); }
+        return;
+      }
       const text = els.editor.value;
       if (!text) return;
       try {
@@ -1313,14 +1759,15 @@
     }
 
     function downloadJson() {
-      const text = els.editor.value;
-      if (!text) return;
-
-      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      if (!large?.result && !els.editor.value) return;
+      const blob = large?.result?.blob ?? new Blob([els.editor.value], { type: 'application/json;charset=utf-8' });
+      downloadBlob(blob,state.fileName ? state.fileName.replace(/\.[^.]+$/, '') + '.formatted.json' : 'formatted.json');
+    }
+    function downloadBlob(blob,name) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = state.fileName ? state.fileName.replace(/\.[^.]+$/, '') + '.formatted.json' : 'formatted.json';
+      a.download = name;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1329,9 +1776,15 @@
 
     function loadFile(file) {
       if (!file) return;
+      els.fileInput.value = '';
+      if (file.size >= PAGED_THRESHOLD) return formatLarge(file);
       const reader = new FileReader();
+      invalidateDocument();
+      const token = state.processing.token;
       reader.onload = () => {
+        if (token !== state.processing.token) return;
         els.editor.value = typeof reader.result === 'string' ? reader.result : '';
+        invalidateDocument();
         state.fileName = file.name;
         state.fileSize = file.size;
         updateLineNumbers(els.editorLineNumbers, els.editor.value);
@@ -1345,8 +1798,11 @@
 
     async function pasteFromClipboard() {
       try {
+        const token = state.processing.token;
         const text = await navigator.clipboard.readText();
-        if (!text) return;
+        if (!text || token !== state.processing.token) return;
+        if (text.length >= PAGED_THRESHOLD) return formatLarge(new Blob([text]));
+        invalidateDocument();
         els.editor.value = text;
         state.fileName = '';
         state.fileSize = new Blob([text]).size;
@@ -1388,12 +1844,10 @@
     }
 
     function clearAll() {
+      invalidateDocument();
       els.editor.value = '';
-      state.parsed = null;
       state.fileName = '';
       state.fileSize = 0;
-      state.collapsed.clear();
-      renderTreeRoot();
       updateLineNumbers(els.editorLineNumbers, '');
       syncLineNumberScroll(els.editorLineNumbers, els.editor);
       updateMeta();
@@ -1427,13 +1881,23 @@
     els.collapseBtn.addEventListener('click', collapseAll);
 
     els.editor.addEventListener('input', () => {
+      invalidateDocument();
       updateMeta();
       updateLineNumbers(els.editorLineNumbers, els.editor.value);
       syncLineNumberScroll(els.editorLineNumbers, els.editor);
       scheduleSave();
     });
 
-    els.editor.addEventListener('paste', () => {
+    els.editor.addEventListener('paste', event => {
+      const pasted = event.clipboardData?.getData('text/plain');
+      if (pasted && pasted.length>=PAGED_THRESHOLD) {
+        event.preventDefault();
+        const editor = els.editor;
+        const parts = large ? [pasted] : [editor.value.slice(0,editor.selectionStart),pasted,editor.value.slice(editor.selectionEnd)];
+        void formatLarge(new Blob(parts));
+        return;
+      }
+      if (large) return;
       setTimeout(() => {
         updateMeta();
         updateLineNumbers(els.editorLineNumbers, els.editor.value);
@@ -1459,6 +1923,7 @@
 
     window.addEventListener('beforeunload', () => {
       saveStateNow();
+      large?.stop?.();
       if (state.worker) state.worker.terminate();
       if (state.workerUrl) URL.revokeObjectURL(state.workerUrl);
     });

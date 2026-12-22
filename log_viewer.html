@@ -180,6 +180,9 @@
     .stacktrace-line .stacktrace-exception { font-weight: 700; color: #b91c1c; }
     .empty { padding: 32px 18px; color: var(--muted); font-size: 14px; }
     @media (max-width: 1080px) { .app-header { flex-direction: column; align-items: flex-start; } .compact-meta { max-width: 100%; } .scope-row { grid-template-columns: 1fr; } .search-row { grid-template-columns: 1fr; } .control-row.dual { grid-template-columns: 1fr; } .scope-controls { align-items: stretch; } }
+    #cancelBtn[hidden], #detailBack[hidden], #detailNext[hidden] { display:none; }
+    #cancelBtn { color:#b91c1c; }
+    .clip-btn { padding:0 6px; margin-right:6px; font-size:12px; color:#1d4ed8; }
   </style>
 </head>
 <body>
@@ -192,6 +195,7 @@
           <div id="status" class="status"></div>
         </div>
         <div class="toolbar">
+          <button id="cancelBtn" type="button" class="icon-btn" title="Cancel processing (Esc)" aria-label="Cancel processing" hidden><span class="btn-icon"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></span></button>
           <button id="parseBtn" class="icon-btn primary-run" type="button" title="Parse log" aria-label="Parse log"><span class="btn-icon"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M10 8v8l6-4z"/></svg></span></button>
           <button id="loadBtn" class="icon-btn" type="button" title="Open log file" aria-label="Open log file"><span class="btn-icon"><svg  xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 17l2-5h14l-3 8a2 2 0 01-2 1H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h7a2 2 0 012 2v4" /></svg></span></button>
           <button id="refreshBtn" class="icon-btn" type="button" title="Refresh file from disk" aria-label="Refresh file from disk" disabled><span class="btn-icon"><svg viewBox="0 0 24 24"><path d="M2.5 12C2.5 12.2761 2.72386 12.5 3 12.5C3.27614 12.5 3.5 12.2761 3.5 12H2.5ZM3.5 12C3.5 7.30558 7.30558 3.5 12 3.5V2.5C6.75329 2.5 2.5 6.75329 2.5 12H3.5ZM12 3.5C15.3367 3.5 18.2252 5.4225 19.6167 8.22252L20.5122 7.77748C18.9583 4.65062 15.7308 2.5 12 2.5V3.5Z" fill="currentColor"/><path d="M20.4716 2.42157V8.07843H14.8147" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M21.5 12C21.5 11.7239 21.2761 11.5 21 11.5C20.7239 11.5 20.5 11.7239 20.5 12L21.5 12ZM20.5 12C20.5 16.6944 16.6944 20.5 12 20.5L12 21.5C17.2467 21.5 21.5 17.2467 21.5 12L20.5 12ZM12 20.5C8.66333 20.5 5.77477 18.5775 4.38328 15.7775L3.48776 16.2225C5.04168 19.3494 8.26923 21.5 12 21.5L12 20.5Z" fill="currentColor"/><path d="M3.52844 21.5784L3.52844 15.9216L9.18529 15.9216" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>
@@ -275,6 +279,8 @@
       <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="multilineModalTitle">
         <div class="modal-header">
           <div id="multilineModalTitle" class="modal-title"></div>
+          <button id="detailBack" class="icon-btn" title="Previous part" aria-label="Previous part" hidden><span class="btn-icon"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></span></button>
+          <button id="detailNext" class="icon-btn" title="Next part" aria-label="Next part" hidden><span class="btn-icon"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span></button>
           <button id="multilineModalClose" class="icon-btn modal-close" type="button" aria-label="Close multiline details"><span class="btn-icon"><svg viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6 6 18"/></svg></span></button>
         </div>
         <div class="modal-body">
@@ -298,15 +304,15 @@
     const OVERVIEW_BUCKET_COUNT = 320;
     const LEVELS = ['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL'];
 
-    const WORKER_SCRIPT = `
+    const PARSER_SCRIPT = `
       const LEVEL_RE = /\\b(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\\b/;
       const ID_RE = /\\b(?:trace[_-]?id|request[_-]?id|req[_-]?id|correlation[_-]?id|span[_-]?id)\\b\\s*[:=]\\s*([A-Za-z0-9._:-]+)/i;
       const SPRING_RE = /^(\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{3,6})?(?:Z|[+-]\\d{2}:?\\d{2})?)\\s+(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\\s+(?:[A-Za-z0-9._:-]+\\s+)?(?:\\d+\\s+---\\s+)?\\[([^\\]]+)\\]\\s+([^:]+?)\\s*:\\s*(.*)$/;
       const SAMPLE_APP_RE = /^(\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{3,6})?(?:Z|[+-]\\d{2}:?\\d{2})?)\\s+(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\\s+([A-Za-z0-9._:-]+)\\s+\\[([^\\]]+)\\]\\s+([A-Za-z0-9.$_-]+)\\s{2,}(.*)$/;
       const MINECRAFT_RE = /^\\[(\\d{2}:\\d{2}:\\d{2})\\]\\s+\\[([^/\\]]+)\\/(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\\]:\\s*(.*)$/;
       const GENERIC_TS_RE = /^(\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{3,6})?(?:Z|[+-]\\d{2}:?\\d{2})?)\\s+(.*)$/;
-      const BROWSER_RE = /^\\[?(\\d{4}-\\d{2}-\\d{2}(?:[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{3,6})?)?(?:Z|[+-]\\d{2}:?\\d{2})?)\\]?\\s*(TRACE|DEBUG|INFO|WARN|ERROR|FATAL|LOG)?\\s*[:\\-]?\\s*(.*)$/i;
-      const LEVEL_PREFIX_RE = /^(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\\s*[:\\-]?\\s*(.*)$/;
+      const BROWSER_RE = /^\\[?(\\d{4}-\\d{2}-\\d{2}(?:[ T]\\d{2}:\\d{2}:\\d{2}(?:[.,]\\d{3,6})?)?(?:Z|[+-]\\d{2}:?\\d{2})?)\\]?\\s*(?:(TRACE|DEBUG|INFO|WARN|ERROR|FATAL|LOG)\\b)?\\s*[:\\-]?\\s*(.*)$/i;
+      const LEVEL_PREFIX_RE = /^(TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\\b\\s*[:\\-]?\\s*(.*)$/i;
 
       function normalizeTimestamp(raw) {
         if (!raw) return { text: '', ms: null };
@@ -401,7 +407,7 @@
         if (mode !== 'raw') {
           const levelOnly = trimmed.match(LEVEL_PREFIX_RE);
           if (levelOnly) {
-            const entry = { timestamp: '', timestampMs: null, level: levelOnly[1], thread: '', logger: '', message: levelOnly[2], traceId: '', format: mode === 'auto' ? 'generic' : mode };
+            const entry = { timestamp: '', timestampMs: null, level: levelOnly[1].toUpperCase(), thread: '', logger: '', message: levelOnly[2], traceId: '', format: mode === 'auto' ? 'generic' : mode };
             extractSupplemental(trimmed, entry);
             return entry;
           }
@@ -423,14 +429,13 @@
           || /^Suppressed:/.test(line)
           || /^Nested exception is:/.test(line)
           || /^\\.\\.\\. \\d+ common frames omitted$/.test(line)
-          || /^[A-Za-z_$][A-Za-z0-9_$.]*(?::|Exception:|Error:|Throwable:|Failure:)/.test(line)
+          || /^[A-Za-z_$][A-Za-z0-9_$.]*(?:Exception|Error|Throwable|Failure):/.test(line)
           || /^[A-Za-z0-9_$][A-Za-z0-9_$.]*,\\s*$/.test(line);
       }
 
-      function hasDetectedLevel(entry) {
-        return !!(entry && entry.level && LEVEL_RE.test(entry.level));
-      }
 
+    `;
+    const WORKER_SCRIPT = PARSER_SCRIPT + `
       self.onmessage = event => {
         const data = event.data || {};
         if (data.type !== 'parse') return;
@@ -444,14 +449,8 @@
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
           const parsed = parseLineStart(line, mode);
-          const parsedHasLevel = hasDetectedLevel(parsed);
-          const currentHasLevel = hasDetectedLevel(current);
-          const shouldStart = !!parsed && parsedHasLevel;
-          const continuation = current && (
-            (!shouldStart && currentHasLevel)
-            || isContinuationLine(line)
-            || line === ''
-          );
+          const shouldStart = parsed && (parsed.timestamp || parsed.level);
+          const continuation = current && (isContinuationLine(line) || line === '');
 
           if (shouldStart) {
             if (current) entries.push(current);
@@ -467,7 +466,7 @@
           }
 
           if ((i + 1) % 4000 === 0 || i === lines.length - 1) {
-            self.postMessage({ type: 'progress', value: 0.12 + 0.78 * ((i + 1) / total) });
+            self.postMessage({ id: data.id, type: 'progress', value: 0.12 + 0.78 * ((i + 1) / total) });
           }
         }
 
@@ -481,7 +480,7 @@
           if (entry.timestampMs !== null) counts.timestamped += 1;
         }
 
-        self.postMessage({ type: 'done', entries, counts });
+        self.postMessage({ id: data.id, type: 'done', entries, counts });
       };
     `;
 
@@ -556,6 +555,394 @@
       overviewMarkers: document.getElementById('overviewMarkers'),
       overviewViewport: document.getElementById('overviewViewport')
     };
+
+    // Large files live in a dedicated worker. Each entry takes one source
+    // offset and one byte for the level and continuation flags.
+    function indexedWorker(levels,bucketLimit) {
+      const block = 65536, multi = 16, stack = 32, previewLimit = 4096;
+      const offsets = [], flags = [];
+      let text, count = 0, multiline = 0, width = 0, all, view;
+      const offset = i => offsets[i >>> 16][i & 65535];
+      const flag = i => flags[i >>> 16][i & 65535];
+      const end = i => {
+        if (i+1===count) return text.length;
+        const lf = offset(i+1)-1;
+        return lf>offset(i) && text.charCodeAt(lf-1)===13 ? lf-1 : lf;
+      };
+      function raw(i) {
+        const value = text.slice(offset(i),end(i));
+        return flag(i)&multi ? value.replace(/\r\n/g,'\n') : value;
+      }
+
+      // Auto mode's timestamp prefix covers Spring and generic timestamps too.
+      // The viewer displays the original lines, so no Date or field objects are needed.
+      function classify(line) {
+        const stamped = BROWSER_RE.exec(line);
+        if (stamped) return stamped[2]?.toUpperCase() || LEVEL_RE.exec(line)?.[1] || '';
+        const game = MINECRAFT_RE.exec(line);
+        if (game) return game[3];
+        return LEVEL_PREFIX_RE.exec(line)?.[1].toUpperCase();
+      }
+      function index(source,progress) {
+        text = typeof source==='string' ? source : new FileReaderSync().readAsText(source);
+        if (!text.trim()) return {count:0};
+        let start = 0;
+        for (;;) {
+          const lf = text.indexOf('\n',start);
+          const stop = lf<0 ? text.length : lf>start && text.charCodeAt(lf-1)===13 ? lf-1 : lf;
+          const line = text.slice(start,stop);
+          const level = classify(line);
+          if (count && level===undefined && (!line || isContinuationLine(line))) {
+            const i = count-1;
+            const old = flag(i);
+            if (!(old&multi)) {
+              multiline++;
+              width = Math.max(width,line.length+4);
+            }
+            flags[i >>> 16][i & 65535] = old | multi | (isStackFrame(line) ? stack : 0);
+          } else {
+            if (count%block===0) {
+              progress(.1+.8*start/text.length);
+              offsets.push(new Uint32Array(block));
+              flags.push(new Uint8Array(block));
+            }
+            offsets[count >>> 16][count & 65535] = start;
+            flags[count >>> 16][count & 65535] = levels.indexOf(level)+1;
+            width = Math.max(width,line.length);
+            count++;
+          }
+          if (lf<0) break;
+          start = lf+1;
+        }
+        return {count,width:Math.min(width,previewLimit+8)};
+      }
+
+      // Nonnegative indexes are first lines. The bitwise complement identifies
+      // a continuation preview and keeps scrolling a constant-time lookup.
+      function filter({enabled,include,exclude,regex,invalid},progress) {
+        const unfiltered = !invalid && !include.length && !exclude.length && enabled.every(Boolean);
+        if (unfiltered && all) return all;
+        const rows = new Int32Array(invalid ? 0 : count+multiline);
+        const totals = new Uint32Array(levels.length+1);
+        const allowed = [true,...enabled];
+        let length=0, matched=0;
+        if (!invalid) for (let i=0;i<count;i++) {
+          if (!(i%131072)) progress(i/count);
+          const bits = flag(i), level = bits&15;
+          if (!allowed[level]) continue;
+          if (include.length || exclude.length) {
+            const original = raw(i);
+            const value = regex ? original : original.toLowerCase();
+            if (include.length && !matchesSearch(value,include)) continue;
+            if (exclude.length && matchesSearch(value,exclude)) continue;
+          }
+          totals[level]++;
+          matched++;
+          rows[length++] = i;
+          if (bits&multi) rows[length++] = ~i;
+        }
+        const priorities = ['',...levels].map(name=>getOverviewLevelPriority(name.toLowerCase()));
+        const buckets = new Uint8Array(Math.min(bucketLimit,length));
+        for (let n=0;n<length;n++) {
+          const bucket = Math.floor(n*buckets.length/length);
+          const i = rows[n];
+          const p = priorities[flag(i<0 ? ~i : i)&15];
+          if (p>buckets[bucket]) buckets[bucket]=p;
+        }
+        const summary = {matched,length,buckets,warn:totals[levels.indexOf('WARN')+1],
+          error:totals[levels.indexOf('ERROR')+1]+totals[levels.indexOf('FATAL')+1]};
+        const result = {summary,rows:rows.subarray(0,length),include};
+        if (unfiltered) all=result;
+        return result;
+      }
+
+      function render(start,stop) {
+        let html='';
+        for (let n=start;n<Math.min(stop,view.rows.length);n++) {
+          const code = view.rows[n], preview = code<0;
+          const i = preview ? ~code : code;
+          let from = offset(i);
+          if (preview) from = text.indexOf('\n',from)+1;
+          const sample = text.slice(from,Math.min(end(i),from+previewLimit+2));
+          const line = sample.split(/\r?\n/,1)[0];
+          const clipped = line.length>previewLimit;
+          const visible = clipped ? line.slice(0,previewLimit)+'…' : line;
+          const entry = {level:levels[(flag(i)&15)-1],raw:[visible],continuation:[visible]};
+          html += renderRowHtml({type:preview?'preview':'main',entryIndex:i,stacktrace:!!(flag(i)&stack),clipped},view.include,entry);
+        }
+        return html;
+      }
+
+      function detail(i,position) {
+        const start = offset(i), stop = end(i);
+        const lf = text.indexOf('\n',start);
+        const split = lf>=0 && lf-start<=previewLimit && (flag(i)&multi);
+        const from = split ? lf+1 : start;
+        const length = stop-from;
+        const size = 65536;
+        const at = Math.max(0,Math.min(position,length));
+        let to = Math.min(at+size,length);
+        if (to<length && /[\uD800-\uDBFF]/.test(text[from+to-1])) to--;
+        return {title:split ? text.slice(start,lf).trimEnd() : 'Log entry '+(i+1).toLocaleString(),
+          content:text.slice(from+at,from+to).replace(/\r\n/g,'\n'),at,to,length,
+          trace:!!(flag(i)&stack) && length<=size};
+      }
+
+      function exportRows(progress) {
+        const parts = [];
+        let chunk='', first=true;
+        function flush() { parts.push(new Blob([chunk])); chunk=''; }
+        for (let n=0;n<view.rows.length;n++) {
+          if (!(n%131072)) progress(n/view.rows.length);
+          const i = view.rows[n];
+          if (i<0) continue;
+          if (!first) chunk+='\n';
+          first=false;
+          chunk += raw(i);
+          if (chunk.length>=1024*1024) flush();
+        }
+        flush();
+        return new Blob(parts,{type:'text/plain;charset=utf-8'});
+      }
+
+      self.onmessage = ({data})=>{
+        const {id,action} = data;
+        const progress = ratio=>self.postMessage({id,ratio});
+        try {
+          let result;
+          if (action==='index') result=index(data.source,progress);
+          if (action==='filter') {
+            view=filter(data,progress);
+            result={...view.summary,html:render(0,data.stop)};
+          }
+          if (action==='view') result=render(data.start,data.stop);
+          if (action==='detail') result=detail(data.index,data.position);
+          if (action==='export') result=exportRows(progress);
+          self.postMessage({id,result});
+        } catch (error) {
+          self.postMessage({id,error:error.message});
+        }
+      };
+    }
+
+    const INDEX_THRESHOLD = 8*1024*1024;
+    const cancelBtn = document.getElementById('cancelBtn');
+    const detailBack = document.getElementById('detailBack');
+    const detailNext = document.getElementById('detailNext');
+    let indexed = null;
+    let largeFile = null;
+    function visibleCount() {
+      return indexed?.summary?.matched ?? state.filteredIndexes.length;
+    }
+    function usingVirtualRows() {
+      return !!indexed || state.virtualizationEnabled;
+    }
+    function disposeIndex() {
+      if (!indexed) return;
+      indexed.worker.terminate();
+      for (const task of indexed.pending.values()) task.resolve(null);
+      indexed = null;
+      detailBack.onclick = detailNext.onclick = null;
+      cancelBtn.hidden = true;
+    }
+
+    function createIndex() {
+      const script = [PARSER_SCRIPT, isStackFrame, escapeHtml, safeRegex, matchesSearch, buildRanges,
+        buildDecorRanges, renderTextWithHighlights, renderRowHtml, getOverviewLevelPriority,
+        '('+indexedWorker+')('+JSON.stringify(LEVELS)+','+OVERVIEW_BUCKET_COUNT+');'].join('\n');
+      const url = URL.createObjectURL(new Blob([script],{type:'text/javascript'}));
+      let worker;
+      try { worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+      const doc = {worker,pending:new Map(),sequence:0,version:0};
+      worker.onmessage = ({data})=>{
+        const task = doc.pending.get(data.id);
+        if (!task || indexed!==doc) return;
+        if (data.ratio!==undefined) {
+          if (doc.sequence===data.id) setProgress(data.ratio,true);
+          return;
+        }
+        doc.pending.delete(data.id);
+        if (data.error) task.reject(Error(data.error));
+        else task.resolve(data.result);
+      };
+      worker.onerror = event=>{
+        if (doc===indexed) cancelIndex(event.message || 'Log worker failed');
+      };
+      doc.request = (action,params={})=>new Promise((resolve,reject)=>{
+        const id = ++doc.sequence;
+        doc.pending.set(id,{resolve,reject});
+        worker.postMessage({id,action,...params});
+      });
+      return doc;
+    }
+
+    function cancelIndex(message) {
+      if (!indexed) return;
+      state.fileToken++;
+      resetResult();
+      finishParsing();
+      setStatus(message || 'Cancelled. Use Parse log to reopen the source.',message?'error':'');
+    }
+    cancelBtn.onclick = ()=>cancelIndex();
+
+    async function parseIndexed(source) {
+      indexed = createIndex();
+      const doc = indexed;
+      cancelBtn.hidden = false;
+      updateButtons();
+      const meta = await doc.request('index',{source});
+      if (!meta || doc!==indexed) return;
+      doc.count = meta.count;
+      state.renderWidthCh = meta.width || 0;
+      await applyFilters();
+    }
+
+    function paintBuckets(buckets) {
+      const classes = ['','warn','error','fatal'];
+      const markers = [];
+      buckets.forEach((value,i)=>{
+        if (!value) return;
+        markers.push(`<div class="overview-marker ${classes[value]}" style="top:${i*100/buckets.length}%;height:${Math.max(.35,100/buckets.length)}%"></div>`);
+      });
+      els.overviewMarkers.innerHTML = markers.join('');
+      updateOverviewViewport();
+    }
+    const overscan = 75;
+    function initialRows() {
+      return Math.ceil(innerHeight/getLogRowHeight())+overscan;
+    }
+    async function filterIndex(token) {
+      const doc = indexed;
+      if (doc.count===undefined) return;
+      const include = compileMatchers(state.includePatternsText);
+      const exclude = compileMatchers(state.excludePatternsText);
+      const invalid = state.regexSearch && (include.length!==parsePatternLines(state.includePatternsText).length ||
+        exclude.length!==parsePatternLines(state.excludePatternsText).length);
+      doc.version++;
+      doc.filtering = true;
+      cancelBtn.hidden = false;
+      updateButtons();
+      setProgress(.02,true);
+      try {
+        const result = await doc.request('filter',{enabled:LEVELS.map(isLevelEnabled),include,exclude,
+          regex:state.regexSearch,invalid,stop:initialRows()});
+        if (indexed!==doc || token!==state.filterToken) return;
+        const {html,...summary} = result;
+        doc.summary = summary;
+        doc.filtering = false;
+        state.visibleRowStart = state.visibleRowEnd = -1;
+        updateStats();
+        updateButtons();
+        window.scrollTo(0,0);
+        if (summary.length) {
+          els.logTextView.className = 'log-text';
+          updateLogSurfaceWidth();
+          mountRows(0,Math.min(initialRows(),summary.length),html,0);
+        } else {
+          els.logTextView.className = 'empty';
+          els.logTextView.style.width = '';
+          els.logTextView.textContent = 'No log text matches the current filters.';
+        }
+        paintBuckets(summary.buckets);
+        finishProgress();
+        cancelBtn.hidden = true;
+        setStatus(invalid ? 'Invalid regex pattern in search editor' :
+          summary.matched.toLocaleString()+' of '+doc.count.toLocaleString()+' entries',invalid?'error':'');
+        scheduleSave();
+      } catch (error) {
+        if (doc===indexed) cancelIndex(error.message);
+      }
+    }
+
+    // Scale only the empty spacers beyond the browser layout limit. The rows
+    // themselves always keep their normal pixel height.
+    const scrollLimit = 24000000;
+    function mountRows(start,end,html,shift) {
+      const height = getLogRowHeight();
+      const total = Math.min(scrollLimit,indexed.summary.length*height);
+      const top = Math.max(0,start*height-shift);
+      const bottom = Math.max(0,total-top-(end-start)*height);
+      state.visibleRowStart = start;
+      state.visibleRowEnd = end;
+      els.logTextView.innerHTML = `<span class="virtual-spacer" style="height:${top}px"></span>`+
+        html+`<span class="virtual-spacer" style="height:${bottom}px"></span>`;
+    }
+    async function renderIndexed(force) {
+      const doc = indexed;
+      if (!doc?.summary?.length || doc.filtering) return;
+      if (doc.drawing) { doc.redraw = true; return; }
+      const height = getLogRowHeight(), total = doc.summary.length;
+      const y = Math.max(0,-els.logTextView.getBoundingClientRect().top);
+      const excess = Math.max(0,total*height-scrollLimit);
+      const shift = Math.round(excess*Math.min(1,y/(scrollLimit-innerHeight))/height)*height;
+      const first = Math.floor((y+shift)/height);
+      const last = Math.min(total,first+Math.ceil(innerHeight/height));
+      if (!force && first>=state.visibleRowStart+20 && last<=state.visibleRowEnd-20) return;
+      const start = Math.max(0,first-overscan), end = Math.min(total,last+overscan);
+      if (!force && start===state.visibleRowStart && end===state.visibleRowEnd) return;
+      const version = doc.version;
+      doc.drawing = true;
+      try {
+        const html = await doc.request('view',{start,stop:end});
+        if (indexed===doc && version===doc.version) mountRows(start,end,html,shift);
+      } catch (err) {
+        if (indexed===doc) setStatus(err.message,'error');
+      } finally {
+        doc.drawing = false;
+        if (indexed===doc && doc.redraw) {
+          doc.redraw = false;
+          scheduleVisibleRowRender();
+        }
+      }
+    }
+
+    async function indexedDetail(index,position=0,history=[]) {
+      const doc = indexed;
+      const version = doc.version;
+      const data = await doc.request('detail',{index,position});
+      if (doc!==indexed || doc.version!==version || !data) return;
+      if (data.trace) {
+        els.stacktraceModalTitle.textContent = data.title;
+        els.stacktraceModalBody.innerHTML = renderStacktraceHtml(data.content.split('\n'));
+        els.stacktraceModal.hidden = false;
+        els.stacktraceModalClose.focus();
+      } else {
+        detailBack.hidden = detailNext.hidden = data.length<=65536;
+        detailBack.disabled = !history.length;
+        detailNext.disabled = data.to>=data.length;
+        detailBack.onclick = ()=>indexedDetail(index,history.at(-1),history.slice(0,-1));
+        detailNext.onclick = ()=>indexedDetail(index,data.to,history.concat(position));
+        els.multilineModalTitle.textContent = data.title;
+        els.multilineModalBody.textContent = data.content;
+        els.multilineModalBody.parentElement.scrollTop = 0;
+        els.multilineModal.hidden = false;
+        els.multilineModalClose.focus();
+      }
+      document.body.style.overflow = 'hidden';
+    }
+
+    async function filteredBlob() {
+      const doc = indexed;
+      if (!doc) return new Blob([serializeFilteredEntries()],{type:'text/plain;charset=utf-8'});
+      if (doc.filtering || !visibleCount()) return null;
+      const version = doc.version;
+      cancelBtn.hidden = false;
+      doc.exporting = true;
+      updateButtons();
+      try {
+        const blob = await doc.request('export');
+        return doc===indexed && version===doc.version ? blob : null;
+      } finally {
+        if (doc===indexed) {
+          doc.exporting = false;
+          if (!doc.filtering) {
+            cancelBtn.hidden = true;
+            finishProgress();
+          }
+          updateButtons();
+        }
+      }
+    }
 
     function setStatus(message, kind = '') {
       if (kind === 'error') {
@@ -671,13 +1058,16 @@
       return state.worker;
     }
 
+    let nextRequestId = 0;
     function parseLogs(text, mode) {
       return new Promise((resolve, reject) => {
         const worker = getWorker();
+        const id = ++nextRequestId;
         const onMessage = event => {
           const payload = event.data || {};
+          if (payload.id !== id) return;
           if (payload.type === 'progress') {
-            setProgress(payload.value, true);
+            if (id === nextRequestId) setProgress(payload.value, true);
             return;
           }
           if (payload.type === 'done') {
@@ -695,7 +1085,7 @@
         };
         worker.addEventListener('message', onMessage);
         worker.addEventListener('error', onError);
-        worker.postMessage({ type: 'parse', text, mode });
+        worker.postMessage({ id, type: 'parse', text, mode });
       });
     }
 
@@ -752,21 +1142,12 @@
       return LEVELS.some(level => !state.levelEnabled[level]);
     }
 
-    function entrySearchBlob(entry) {
-      return [entry.timestamp, entry.level, entry.thread, entry.logger, entry.traceId, entry.message, ...entry.continuation].join('\n');
-    }
-
-    function matchesSearch(entry, matcher) {
-      const blob = entrySearchBlob(entry);
-      if (!matcher || (Array.isArray(matcher) && !matcher.length)) return true;
-      if (Array.isArray(matcher)) {
-        return matcher.some(item => matchesSearch(entry, item));
-      }
-      if (matcher instanceof RegExp) {
-        matcher.lastIndex = 0;
-        return matcher.test(blob);
-      }
-      return blob.toLowerCase().includes(matcher);
+    function matchesSearch(text, matchers) {
+      return matchers.some(pattern => {
+        if (typeof pattern === 'string') return text.includes(pattern);
+        pattern.lastIndex = 0;
+        return pattern.test(text);
+      });
     }
 
     function buildRanges(text, matcher) {
@@ -849,12 +1230,15 @@
 
     function isStacktraceEntry(entry) {
       if (!entry || !entry.continuation.length) return false;
-      return entry.continuation.some(line => (
+      return entry.continuation.some(isStackFrame);
+    }
+    function isStackFrame(line) {
+      return (
         /^\s+at\s/.test(line) ||
         /^\s*\.\.\. \d+ more$/.test(line) ||
         /^Caused by:\s+/.test(line) ||
         /^[A-Za-z_$][A-Za-z0-9_$.]*(?:Exception|Error|Throwable)(?::|\s|$)/.test(line)
-      ));
+      );
     }
 
     function renderStacktraceLine(line) {
@@ -919,8 +1303,7 @@
       state.visibleRowEnd = -1;
     }
 
-    function renderRowHtml(row, matcher) {
-      const entry = state.entries[row.entryIndex];
+    function renderRowHtml(row, matcher, entry = state.entries[row.entryIndex]) {
       if (!entry) return '';
       if (row.type === 'preview') {
         const previewHtml = renderTextWithHighlights(entry.continuation[0] || '', matcher, '');
@@ -929,8 +1312,9 @@
       }
       const levelClass = String(entry.level || '').toLowerCase();
       const className = levelClass ? `log-line ${levelClass}` : 'log-line';
+      const detail = row.clipped ? `<button type="button" class="detail-btn clip-btn" data-entry-index="${row.entryIndex}" title="Open long entry" aria-label="Open long entry">…</button>` : '';
       const lineHtml = renderTextWithHighlights(entry.raw[0] || '', matcher, levelClass);
-      return `<span class="${className}"><span class="log-line-inner"><span class="log-line-text">${lineHtml}</span></span></span>`;
+      return `<span class="${className}"><span class="log-line-inner">${detail}<span class="log-line-text">${lineHtml}</span></span></span>`;
     }
 
     function updateLogSurfaceWidth() {
@@ -1030,6 +1414,7 @@
     }
 
     function renderVisibleRows(force = false) {
+      if (indexed) return renderIndexed(force);
       const totalRows = state.renderRows.length;
       if (!totalRows) {
         els.logTextView.className = 'empty';
@@ -1043,7 +1428,7 @@
       els.logTextView.className = 'log-text';
       updateLogSurfaceWidth();
 
-      if (!state.virtualizationEnabled) {
+      if (!usingVirtualRows()) {
         if (!force && state.visibleRowStart === 0 && state.visibleRowEnd === totalRows) return;
         state.visibleRowStart = 0;
         state.visibleRowEnd = totalRows;
@@ -1074,7 +1459,7 @@
     }
 
     function scheduleVisibleRowRender(force = false) {
-      if (!state.virtualizationEnabled) {
+      if (!usingVirtualRows()) {
         if (force) renderVisibleRows(true);
         return;
       }
@@ -1145,10 +1530,12 @@
       clearTimeout(state.filterTimer);
       state.filterTimer = null;
       const token = ++state.filterToken;
+      if (indexed) return filterIndex(token);
       if (!hasActiveFilters()) {
         state.filteredIndexes = state.entries.map((_, index) => index);
         updateStats();
         await renderLogText();
+        if (token !== state.filterToken) return;
         updateButtons();
         scheduleSave();
         finishProgress();
@@ -1168,29 +1555,31 @@
       const total = state.entries.length || 1;
       setProgress(0.02, true);
       await nextFrame();
+      if (token !== state.filterToken) return;
+      const sliceMs = 12;
+      let endOfSlice = performance.now() + sliceMs;
       for (let i = 0; i < state.entries.length; i++) {
-        if (token !== state.filterToken) {
-          finishProgress();
-          return;
+        if (i % FILTER_CHUNK_SIZE === 0 && performance.now() >= endOfSlice) {
+          setProgress(0.02 + 0.96 * i / total, true);
+          await nextFrame();
+          if (token !== state.filterToken) return;
+          endOfSlice = performance.now() + sliceMs;
         }
         const entry = state.entries[i];
-        if (!isLevelEnabled(entry.level)) continue;
-        if (invalidIncludeRegex || invalidExcludeRegex) continue;
-        if (includeMatchers.length && !matchesSearch(entry, includeMatchers)) continue;
-        if (excludeMatchers.length && matchesSearch(entry, excludeMatchers)) continue;
-        filtered.push(i);
-        if ((i + 1) % FILTER_CHUNK_SIZE === 0) {
-          setProgress(0.02 + 0.96 * ((i + 1) / total), true);
-          await nextFrame();
+        if (!isLevelEnabled(entry.level) || invalidIncludeRegex || invalidExcludeRegex) continue;
+        if (includeMatchers.length || excludeMatchers.length) {
+          const raw = entry.raw.length === 1 ? entry.raw[0] : entry.raw.join('\n');
+          const text = state.regexSearch ? raw : raw.toLowerCase();
+          if (includeMatchers.length && !matchesSearch(text, includeMatchers)) continue;
+          if (matchesSearch(text, excludeMatchers)) continue;
         }
+        filtered.push(i);
       }
-      if (token !== state.filterToken) {
-        finishProgress();
-        return;
-      }
+      if (token !== state.filterToken) return;
       state.filteredIndexes = filtered;
       updateStats();
       await renderLogText();
+      if (token !== state.filterToken) return;
       updateButtons();
       scheduleSave();
       finishProgress();
@@ -1204,8 +1593,8 @@
     function updateMeta() {
       if (state.fileName) {
         els.headerMeta.textContent = `${state.fileName} | ${(state.fileSize / 1024).toFixed(1)} KB`;
-      } else if (state.rawText.trim()) {
-        els.headerMeta.textContent = `In memory | ${(new Blob([state.rawText]).size / 1024).toFixed(1)} KB`;
+      } else if (largeFile || state.rawText) {
+        els.headerMeta.textContent = `In memory | ${(state.fileSize / 1024).toFixed(1)} KB`;
       } else {
         els.headerMeta.textContent = '';
       }
@@ -1214,13 +1603,15 @@
     }
 
     function updateButtons() {
-      const hasVisible = state.filteredIndexes.length > 0;
+      const hasVisible = visibleCount()>0 && !indexed?.filtering && !indexed?.exporting;
+      els.virtualizationBtn.disabled = !!indexed;
+      els.virtualizationBtn.title = indexed ? 'Required for large logs' : '';
       const hasFilters = hasActiveFilters();
       els.copyBtn.disabled = !hasVisible;
       els.downloadBtn.disabled = !hasVisible;
       els.refreshBtn.disabled = !state.fileHandle;
       els.regexBtn.classList.toggle('active', state.regexSearch);
-      els.virtualizationBtn.classList.toggle('active', state.virtualizationEnabled);
+      els.virtualizationBtn.classList.toggle('active', usingVirtualRows());
       els.searchToggleBtn.classList.toggle('active', hasFilters);
       els.searchToggleBtn.setAttribute('aria-expanded', String(!state.searchCollapsed));
       els.searchDrawer.hidden = state.searchCollapsed;
@@ -1229,13 +1620,18 @@
         parsePatternLines(state.excludePatternsText).length ? 'exclude' : '',
         state.regexSearch ? 'regex' : '',
         LEVELS.some(level => !state.levelEnabled[level]) ? 'levels' : '',
-        !state.virtualizationEnabled ? 'full-render' : ''
+        !usingVirtualRows() ? 'full-render' : ''
       ].filter(Boolean);
       els.compactMeta.textContent = activeFilters.length ? activeFilters.join(' • ') : '';
       syncHeaderSpacer();
     }
 
     function updateStats() {
+      if (indexed?.summary) {
+        els.warnCount.textContent = 'Warn: ' + indexed.summary.warn.toLocaleString();
+        els.errorCount.textContent = 'Error: ' + indexed.summary.error.toLocaleString();
+        return;
+      }
       if (!state.entries.length) {
         els.warnCount.textContent = 'Warn: 0';
         els.errorCount.textContent = 'Error: 0';
@@ -1250,38 +1646,54 @@
       els.errorCount.textContent = 'Error: ' + (counts.ERROR + counts.FATAL).toLocaleString();
     }
 
+    function resetResult() {
+      disposeIndex();
+      els.overviewMarkers.innerHTML = '';
+      detailBack.hidden = detailNext.hidden = true;
+      state.filterToken++;
+      nextRequestId++;
+      clearTimeout(state.filterTimer);
+      state.entries = [];
+      state.filteredIndexes = [];
+      state.counts = null;
+      closeStacktraceModal();
+      closeMultilineModal();
+      updateStats();
+      void renderLogText();
+      updateButtons();
+    }
+
     async function parseCurrentText(reason = 'Parsing log...') {
+      const token = ++state.fileToken;
       const text = state.rawText;
-      state.rawText = text;
+      resetResult();
       updateMeta();
-      if (!text.trim()) {
-        state.entries = [];
-        state.filteredIndexes = [];
-        updateStats();
-        await renderLogText();
-        updateButtons();
+      if (!largeFile && !text.trim()) {
+        finishParsing();
         setStatus('Empty', '');
-        scheduleSave();
         return;
       }
-
       beginParsing(reason);
       try {
+        if (largeFile || text.length>=INDEX_THRESHOLD) {
+          await parseIndexed(largeFile || text);
+          return;
+        }
         const result = await parseLogs(text, 'auto');
-        state.entries = result.entries || [];
-        state.counts = result.counts || null;
-        setStatus('', '');
+        if (token !== state.fileToken) return;
+        state.entries = result.entries;
+        state.counts = result.counts;
         await applyFilters();
       } catch (err) {
-        state.entries = [];
-        state.filteredIndexes = [];
-        updateStats();
-        await renderLogText();
+        if (token !== state.fileToken) return;
+        resetResult();
         setStatus('Parse error: ' + err.message, 'error');
       } finally {
-        finishParsing();
-        updateMeta();
-        scheduleSave();
+        if (token === state.fileToken) {
+          finishParsing();
+          updateMeta();
+          scheduleSave();
+        }
       }
     }
 
@@ -1291,13 +1703,20 @@
 
     async function pasteFromClipboard() {
       try {
+        const token = state.fileToken;
         const text = await navigator.clipboard.readText();
-        if (!text) return;
+        if (!text || token !== state.fileToken) return;
+        largeFile = null;
         state.rawText = text;
         state.persistedRawText = false;
         state.fileHandle = null;
         state.fileName = '';
-        state.fileSize = new Blob([text]).size;
+        const source = new Blob([text]);
+        state.fileSize = source.size;
+        if (source.size>=INDEX_THRESHOLD) {
+          largeFile = source;
+          state.rawText = '';
+        }
         updateButtons();
         await parseCurrentText('Pasting and parsing log...');
       } catch {
@@ -1307,9 +1726,20 @@
 
     function loadFile(file, fileHandle = null) {
       if (!file) return;
+      els.fileInput.value = '';
+      largeFile = null;
+      if (file.size>=INDEX_THRESHOLD) {
+        largeFile = file;
+        state.rawText = '';
+        state.fileName = file.name;
+        state.fileSize = file.size;
+        state.fileHandle = fileHandle;
+        return parseCurrentText('Indexing log…');
+      }
       const reader = new FileReader();
       state.fileToken += 1;
       const token = state.fileToken;
+      resetResult();
       beginParsing(`Reading ${file.name}...`);
       reader.onprogress = event => {
         if (token !== state.fileToken) return;
@@ -1318,12 +1748,14 @@
         }
       };
       reader.onerror = () => {
+        if (token !== state.fileToken) return;
         finishParsing();
         setStatus('Could not read file', 'error');
       };
       reader.onload = async () => {
         if (token !== state.fileToken) return;
         const text = typeof reader.result === 'string' ? reader.result : '';
+        largeFile = null;
         state.rawText = text;
         state.persistedRawText = false;
         state.fileHandle = fileHandle;
@@ -1351,7 +1783,9 @@
           }]
         });
         if (!handle) return;
+        const token = state.fileToken;
         const file = await handle.getFile();
+        if (token !== state.fileToken) return;
         loadFile(file, handle);
       } catch (err) {
         if (err && err.name === 'AbortError') return;
@@ -1362,7 +1796,9 @@
     async function refreshFromDisk() {
       if (!state.fileHandle) return;
       try {
+        const token = state.fileToken;
         const file = await state.fileHandle.getFile();
+        if (token !== state.fileToken) return;
         loadFile(file, state.fileHandle);
       } catch {
         setStatus('Could not refresh file from disk', 'error');
@@ -1370,6 +1806,17 @@
     }
 
     async function copyFiltered() {
+      if (indexed) {
+        try {
+          const content = filteredBlob().then(blob=>{
+            if (!blob) throw Error('Cancelled');
+            return blob.slice(0,blob.size,'text/plain');
+          });
+          await navigator.clipboard.write([new ClipboardItem({'text/plain':content})]);
+          setStatus('Filtered log copied','ok');
+        } catch { setStatus('Clipboard unavailable. Download the filtered log instead.','error'); }
+        return;
+      }
       const text = serializeFilteredEntries();
       if (!text) return;
       try {
@@ -1380,10 +1827,11 @@
       }
     }
 
-    function downloadFiltered() {
-      const text = serializeFilteredEntries();
-      if (!text) return;
-      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    async function downloadFiltered() {
+      let blob;
+      try { blob = await filteredBlob(); }
+      catch (error) { setStatus('Export failed: '+error.message,'error'); return; }
+      if (!blob) return;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -1395,19 +1843,17 @@
     }
 
     function clearAll() {
+      largeFile = null;
       state.rawText = '';
       state.persistedRawText = false;
       state.fileHandle = null;
       state.fileName = '';
       state.fileSize = 0;
-      state.entries = [];
-      state.filteredIndexes = [];
-      state.counts = null;
+      state.fileToken++;
+      finishParsing();
+      resetResult();
       els.fileInput.value = '';
       updateMeta();
-      updateStats();
-      void renderLogText();
-      updateButtons();
       setStatus('Empty', '');
       scheduleSave();
     }
@@ -1517,6 +1963,10 @@
       const button = event.target.closest('.detail-btn[data-entry-index]');
       if (!button) return;
       const entryIndex = Number(button.dataset.entryIndex);
+      if (indexed) {
+        indexedDetail(entryIndex).catch(error=>setStatus(error.message,'error'));
+        return;
+      }
       const entry = state.entries[entryIndex];
       if (isStacktraceEntry(entry)) {
         openStacktraceModal(entryIndex);
@@ -1534,6 +1984,7 @@
     });
     window.addEventListener('keydown', event => {
       if (event.key !== 'Escape') return;
+      if (!cancelBtn.hidden && els.stacktraceModal.hidden && els.multilineModal.hidden) cancelIndex();
       if (!els.stacktraceModal.hidden) closeStacktraceModal();
       if (!els.multilineModal.hidden) closeMultilineModal();
     });
@@ -1549,6 +2000,7 @@
     window.addEventListener('beforeunload', () => {
       saveStateNow();
       if (state.scrollRenderRaf) cancelAnimationFrame(state.scrollRenderRaf);
+      disposeIndex();
       if (state.worker) state.worker.terminate();
       if (state.workerUrl) URL.revokeObjectURL(state.workerUrl);
     });

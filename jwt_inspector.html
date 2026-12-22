@@ -365,6 +365,22 @@
         align-items: flex-start;
       }
     }
+    #fileBar, .page-tools { display:flex; flex-wrap:wrap; align-items:center; gap:8px; color:var(--muted); font-size:12px; }
+    #fileBar { padding:12px 14px; margin-bottom:16px; }
+    #fileLabel { flex:1 1 270px; overflow-wrap:anywhere; }
+    #fileProgress { max-width:45%; }
+    .page-tools { margin-top:8px; justify-content:space-between; }
+    .page-tools input { width:6em; padding:6px; border:1px solid var(--border); border-radius:8px; }
+    .page-tools .row { gap:4px; }
+    .page-tools .icon-btn { width:30px; height:30px; min-width:30px; }
+    .summary-value, .diagnostics-list li { overflow-wrap:anywhere; }
+    .app-actions .row:has(select:disabled) { display:none; }
+    #fileBar:not([hidden]) ~ .layout .triple { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+    #fileBar:not([hidden]) ~ .layout .panel:has(#payloadEditor) { grid-column:1/-1; order:-1; }
+    #headerEditor:read-only, #signatureEditor:read-only { min-height:100px; }
+    #signatureEditor:read-only::placeholder { color:transparent; }
+    @media (max-width:420px) { .app-actions .row { flex-basis:100%; } }
+    #fileBar[hidden], #fileBar [hidden], .page-tools [hidden] { display:none; }
   </style>
 </head>
 <body>
@@ -373,7 +389,7 @@
       <div>
         <h1>JWT inspector</h1>
         <div class="subtitle">
-          Paste an existing JWT to decode it, or edit the header, payload, and signature parts directly to rebuild a local token. This tool is designed for offline inspection and shape-compatible local token generation.
+          Open, drop or paste one JWT to inspect it offline. Edit small tokens directly. Tokens from 1 MiB open in a paged, read-only view.
         </div>
       </div>
       <div class="app-actions">
@@ -385,6 +401,7 @@
             <option value="empty">Empty signature</option>
           </select>
         </div>
+        <button id="openFile" class="icon-btn" type="button" title="Open JWT file" aria-label="Open JWT file"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11H3Z"/><path d="M3 12h18"/></svg></span></button>
         <button id="copyBtn" class="icon-btn" type="button" title="Copy token" aria-label="Copy token" disabled>
           <span class="btn-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
@@ -397,6 +414,25 @@
         </button>
       </div>
     </div>
+
+    <input type="file" id="jwtFile" hidden>
+    <div id="fileBar" class="panel" hidden>
+      <span id="fileLabel" role="status"></span>
+      <progress id="fileProgress" max="1" aria-label="Inspecting JWT"></progress>
+      <button id="cancelFile" class="icon-btn" type="button" title="Cancel (Esc)" aria-label="Cancel (Esc)"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></span></button>
+    </div>
+    <template id="pageTemplate">
+      <div class="page-tools">
+        <span class="size"></span>
+        <div class="row">
+          <button class="icon-btn" type="button" title="Previous page" aria-label="Previous page"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></span></button>
+          <input type="number" min="1" step="1">
+          <output></output>
+          <button class="icon-btn" type="button" title="Next page" aria-label="Next page"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span></button>
+        </div>
+        <button class="icon-btn" type="button" title="Download" aria-label="Download"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg></span></button>
+      </div>
+    </template>
 
     <div class="layout">
       <div class="stack">
@@ -499,20 +535,9 @@
 
   <script>
     const STORAGE_KEY = 'jwt_inspector_state_v1';
-    const SAVE_DEBOUNCE_MS = 180;
-    const DEFAULT_HEADER = {
-      alg: 'HS256',
-      typ: 'JWT'
-    };
-    const DEFAULT_PAYLOAD = {
-      sub: 'local-user',
-      name: 'Local Test User',
-      iat: Math.floor(Date.now() / 1000)
-    };
-
     const state = {
       signatureMode: 'fake',
-      saveTimer: null,
+      timer: null,
       syncing: false
     };
 
@@ -546,6 +571,7 @@
     }
 
     function toBase64Url(bytes) {
+      if (bytes.toBase64) return bytes.toBase64({alphabet:'base64url',omitPadding:true});
       let binary = '';
       const chunkSize = 0x8000;
       for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -556,6 +582,9 @@
     }
 
     function fromBase64Url(text) {
+      if (Uint8Array.fromBase64 && !/[+/]/.test(text) && !text.endsWith('=')) {
+        return Uint8Array.fromBase64(text,{alphabet:'base64url'});
+      }
       const normalized = text.replace(/-/g, '+').replace(/_/g, '/');
       const mod = normalized.length % 4;
       if (mod === 1) throw new Error('Base64URL length is invalid');
@@ -580,7 +609,11 @@
 
     function parseJsonEditor(text, name) {
       try {
-        return { ok: true, value: JSON.parse(text) };
+        const value = JSON.parse(text);
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          return { ok: false, error: name + ' must be a JSON object' };
+        }
+        return { ok: true, value };
       } catch (error) {
         return { ok: false, error: `${name} JSON error: ${error.message}` };
       }
@@ -624,33 +657,16 @@
         .replace(/'/g, '&#39;');
     }
 
-    function saveStateNow() {
-      const payload = {
-        tokenInput: els.tokenInput.value,
-        headerEditor: els.headerEditor.value,
-        payloadEditor: els.payloadEditor.value,
-        signatureEditor: els.signatureEditor.value,
-        signatureMode: state.signatureMode
-      };
+    function saveSettings() {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ signatureMode: state.signatureMode }));
       } catch {}
     }
-
-    function scheduleSave() {
-      clearTimeout(state.saveTimer);
-      state.saveTimer = setTimeout(saveStateNow, SAVE_DEBOUNCE_MS);
-    }
-
     function restoreState() {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
         const saved = JSON.parse(raw);
-        if (typeof saved.tokenInput === 'string') els.tokenInput.value = saved.tokenInput;
-        if (typeof saved.headerEditor === 'string') els.headerEditor.value = saved.headerEditor;
-        if (typeof saved.payloadEditor === 'string') els.payloadEditor.value = saved.payloadEditor;
-        if (typeof saved.signatureEditor === 'string') els.signatureEditor.value = saved.signatureEditor;
         if (saved.signatureMode === 'keep' || saved.signatureMode === 'fake' || saved.signatureMode === 'empty') {
           state.signatureMode = saved.signatureMode;
         }
@@ -678,10 +694,10 @@
         setStatus(els.payloadStatus, payloadResult.ok ? 'JSON ok' : 'Invalid JSON', payloadResult.ok ? 'ok' : 'error');
         setStatus(els.tokenStatus, 'Cannot rebuild token until JSON is valid', 'error');
         setStatus(els.summaryStatus, 'JSON validation error', 'error');
-        els.copyBtn.disabled = !els.tokenInput.value;
+        els.tokenInput.value = '';
+        els.copyBtn.disabled = true;
         renderDiagnostics(diagnostics);
         updateSummaryValues(headerResult.ok ? headerResult.value : null, payloadResult.ok ? payloadResult.value : null);
-        scheduleSave();
         return;
       }
 
@@ -702,50 +718,44 @@
       els.tokenModeChip.textContent = 'Mode: rebuild';
       els.copyBtn.disabled = !els.tokenInput.value;
 
-      if (!headerResult.value.alg) diagnostics.push('Header does not include `alg`.');
-      if (!headerResult.value.typ) diagnostics.push('Header does not include `typ`.');
-      if (payloadResult.value.exp != null) {
-        if (typeof payloadResult.value.exp !== 'number' || !Number.isFinite(payloadResult.value.exp)) {
-          diagnostics.push('Payload `exp` exists but is not a finite Unix timestamp.');
-        } else {
-          const delta = payloadResult.value.exp * 1000 - Date.now();
-          diagnostics.push(delta < 0 ? 'Payload `exp` is already expired.' : 'Payload `exp` is in the future.');
-        }
-      }
-
-      updateSummaryValues(headerResult.value, payloadResult.value);
-      renderDiagnostics(diagnostics);
-      scheduleSave();
+      reportClaims(headerResult.value,payloadResult.value,diagnostics);
     }
 
+    function resetDecoded() {
+      els.headerEditor.value = '';
+      els.payloadEditor.value = '';
+      els.signatureEditor.value = '';
+      els.copyBtn.disabled = true;
+      setStatus(els.headerStatus, 'JSON expected');
+      setStatus(els.payloadStatus, 'JSON expected');
+      setStatus(els.signatureStatus, 'Base64URL text');
+      updateSummaryValues(null, null);
+    }
     function decodeTokenInput() {
       if (state.syncing) return;
 
+      resetDecoded();
       const raw = els.tokenInput.value.trim();
+      if (raw.length >= inspection.threshold) return inspection.open(new Blob([raw]));
       const diagnostics = [];
 
       if (!raw) {
         setStatus(els.tokenStatus, 'Waiting for token input');
-        setStatus(els.headerStatus, 'JSON expected');
-        setStatus(els.payloadStatus, 'JSON expected');
-        setStatus(els.signatureStatus, 'Base64URL text');
         setStatus(els.summaryStatus, 'Ready');
         els.tokenModeChip.textContent = 'Mode: idle';
         els.copyBtn.disabled = true;
         renderDiagnostics(['Paste a token or edit the parts directly.']);
         updateSummaryValues(null, null);
-        scheduleSave();
         return;
       }
 
       const parts = raw.split('.');
-      if (parts.length !== 3) {
-        setStatus(els.tokenStatus, 'JWT must contain exactly 3 dot-separated parts', 'error');
+      if (parts.length !== 3 || !parts[0] || !parts[1]) {
+        setStatus(els.tokenStatus, 'Expected three parts with a nonempty header and payload', 'error');
         setStatus(els.summaryStatus, 'Token parse error', 'error');
         els.tokenModeChip.textContent = 'Mode: parse';
-        renderDiagnostics(['Token must contain header.payload.signature with exactly two dots.']);
-        els.copyBtn.disabled = false;
-        scheduleSave();
+        renderDiagnostics(['Provide a header and payload separated by dots, followed by the signature field.']);
+        els.copyBtn.disabled = true;
         return;
       }
 
@@ -797,8 +807,12 @@
       setStatus(els.tokenStatus, diagnostics.length ? 'Token parsed with issues' : 'Token parsed successfully', diagnostics.length ? 'warn' : 'ok');
       setStatus(els.summaryStatus, diagnostics.length ? 'Token parsed with diagnostics' : 'Token parsed successfully', diagnostics.length ? 'warn' : 'ok');
       els.tokenModeChip.textContent = 'Mode: parse';
-      els.copyBtn.disabled = false;
+      els.copyBtn.disabled = !headerValue || !payloadValue;
 
+      reportClaims(headerValue,payloadValue,diagnostics);
+    }
+
+    function reportClaims(headerValue,payloadValue,diagnostics) {
       if (headerValue && !headerValue.alg) diagnostics.push('Header does not include `alg`.');
       if (headerValue && !headerValue.typ) diagnostics.push('Header does not include `typ`.');
       if (payloadValue && payloadValue.exp != null) {
@@ -812,65 +826,411 @@
 
       updateSummaryValues(headerValue, payloadValue);
       renderDiagnostics(diagnostics);
-      scheduleSave();
     }
 
+    // Read decoded chunks lazily. Only claim names and small summary values need
+    // materializing. Nested objects, large strings and arrays stay in the Blob.
+    function inspectObject(chunks, fields) {
+      const maxDepth = 512, maxLabel = 256;
+      const special = /["\\\x00-\x1f]/g, digits = /[0-9]+/y;
+      const claims = {};
+      let input = '', pos = 0, offset = 0;
+      function fail(reason) {
+        throw Error(reason + ' at character ' + (offset + pos + 1));
+      }
+      function peek() {
+        while (pos === input.length) {
+          const part = chunks.next();
+          if (part.done) return '';
+          offset += pos;
+          pos = 0;
+          input = part.value;
+        }
+        return input[pos];
+      }
+      function expect(ch) {
+        if (peek() !== ch) fail('Expected ' + ch);
+        pos++;
+      }
+      function next() {
+        let ch = peek();
+        while (ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t') {
+          pos++;
+          ch = peek();
+        }
+        return ch;
+      }
+      function quoted(capture) {
+        expect('"');
+        let raw = '';
+        for (;;) {
+          if (!peek()) fail('Unterminated string');
+          special.lastIndex = pos;
+          const hit = special.exec(input);
+          const end = hit ? hit.index : input.length;
+          if (capture && raw.length <= maxLabel) raw += input.slice(pos, Math.min(end,pos+maxLabel+1));
+          pos = end;
+          if (!hit) continue;
+          const ch = input[pos++];
+          if (ch === '"') break;
+          if (ch !== '\\') fail('Unescaped control character');
+          const code = peek();
+          if (!code || !'"\\/bfnrtu'.includes(code)) fail('Invalid escape');
+          pos++;
+          if (capture && raw.length <= maxLabel) raw += '\\'+code;
+          if (code === 'u') {
+            for (let i=0; i<4; i++) {
+              const hex = peek();
+              if (!/[a-fA-F0-9]/.test(hex)) fail('Expected hex digit');
+              pos++;
+              if (capture && raw.length <= maxLabel) raw += hex;
+            }
+          }
+        }
+        if (capture) return raw.length > maxLabel ? '[long string]' : JSON.parse('"'+raw+'"');
+      }
+      function number(capture) {
+        let raw = '';
+        function consume() {
+          if (capture) raw += input[pos];
+          pos++;
+        }
+        function digitRun() {
+          let required = true;
+          do {
+            digits.lastIndex = pos;
+            if (!digits.test(input)) {
+              if (required) fail('Expected digit');
+              return;
+            }
+            required = false;
+            if (capture && raw.length <= maxLabel) raw += input.slice(pos,Math.min(digits.lastIndex,pos+maxLabel+1));
+            pos = digits.lastIndex;
+          } while (pos === input.length && peek());
+        }
+        if (peek() === '-') consume();
+        if (peek() === '0') consume();
+        else digitRun();
+        if (peek() === '.') { consume(); peek(); digitRun(); }
+        if (peek() === 'e' || peek() === 'E') {
+          consume();
+          if (peek() === '+' || peek() === '-') consume();
+          peek();
+          digitRun();
+        }
+        if (capture) return raw.length > maxLabel ? NaN : Number(raw);
+      }
+      function value(depth,capture) {
+        const ch = next();
+        if (ch === '"') return quoted(capture);
+        if (ch === 'n' || ch === 't' || ch === 'f') {
+          const word = ch === 'n' ? 'null' : ch === 't' ? 'true' : 'false';
+          for (let i=0; i<word.length; i++) expect(word[i]);
+          return ch === 'n' ? null : ch === 't';
+        }
+        if (ch !== '[' && ch !== '{') return number(capture);
+        if (depth >= maxDepth) fail('Nesting exceeds '+maxDepth);
+        const object = ch === '{', close = object ? '}' : ']';
+        pos++;
+        if (next() !== close) {
+          for (;;) {
+            let field;
+            if (object) {
+              next();
+              const key = quoted(depth === 0);
+              if (!depth && fields.includes(key)) field = key;
+              next();
+              expect(':');
+            }
+            const item = value(depth+1,!!field);
+            if (field) claims[field] = item;
+            if (next() === close) break;
+            expect(',');
+          }
+        }
+        pos++;
+        if (capture) return '[non-scalar]';
+      }
+      if (next() !== '{') fail('Expected a JSON object');
+      value(0,false);
+      if (next()) fail('Trailing JSON data');
+      return claims;
+    }
+
+    function readJwt({data:file}) {
+      const block = 4*1024*1024; // Complete Base64URL quartets.
+      const reader = new FileReaderSync();
+      const read = (a,b) => new Uint8Array(reader.readAsArrayBuffer(file.slice(a,b)));
+      const progress = n => self.postMessage({progress:n/(2*file.size)});
+      const space = b => b === 32 || (b >= 9 && b <= 13);
+      function split() {
+        const dots = [];
+        let start = 0, end = 0;
+        for (let at=0; at<file.size; at+=block) {
+          const bytes = read(at,at+block);
+          if (!at && bytes[0]===239 && bytes[1]===187 && bytes[2]===191) start = 3;
+          while (start < at+bytes.length && start >= at && space(bytes[start-at])) start++;
+          let last = bytes.length;
+          while (last && space(bytes[last-1])) last--;
+          if (last) end = at+last;
+          for (let i=bytes.indexOf(46); i>=0; i=bytes.indexOf(46,i+1)) {
+            if (dots.length === 2) throw Error('Expected three JWT parts');
+            dots.push(at+i);
+          }
+          progress(at+bytes.length);
+        }
+        const [a,b] = dots;
+        if (dots.length !== 2 || a <= start || b === a+1) throw Error('Expected a header, payload and signature field');
+        return {start,a,b,end};
+      }
+      function decode(name,start,end,fields) {
+        const output = [];
+        const ascii = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+        const utf8 = new TextDecoder('utf-8',{fatal:true});
+        function* chunks() {
+          for (let at=start; at<end; at+=block) {
+            const stop = Math.min(end,at+block);
+            const segment = ascii.decode(read(at,stop));
+            if (/[^A-Za-z0-9_-]/.test(segment)) throw Error('Invalid Base64URL character');
+            const bytes = fromBase64Url(segment);
+            output.push(new Blob([bytes]));
+            yield utf8.decode(bytes,{stream:stop<end});
+            progress(file.size+stop);
+          }
+        }
+        try {
+          const claims = inspectObject(chunks(),fields);
+          return {claims,blob:new Blob(output,{type:'application/json'})};
+        } catch (error) { throw Error(name+' · '+error.message); }
+      }
+      try {
+        const {start,a,b,end} = split();
+        const header = decode('Header',start,a,['alg','typ']);
+        const payload = decode('Payload',a+1,b,['exp']);
+        self.postMessage({header,payload,token:file.slice(start,end),signature:file.slice(b+1,end)});
+      } catch (error) { self.postMessage({error:error.message}); }
+    }
+
+    const inspection = (() => {
+      const threshold = 1024*1024, pageSize = 12*1024;
+      const input = document.getElementById('jwtFile');
+      const bar = document.getElementById('fileBar');
+      const label = document.getElementById('fileLabel');
+      const progress = document.getElementById('fileProgress');
+      const cancel = document.getElementById('cancelFile');
+      const panels = [
+        [els.tokenInput,'token.jwt'], [els.headerEditor,'header.json'],
+        [els.payloadEditor,'payload.json'], [els.signatureEditor,'signature.txt']
+      ];
+      let current = null;
+
+      function leave() {
+        if (!current) return;
+        current.worker?.terminate();
+        current.finish?.();
+        current = null;
+        bar.hidden = true;
+        els.signatureMode.disabled = false;
+        for (const [editor] of panels) {
+          editor.readOnly = false;
+          editor.parentElement.querySelector('.page-tools')?.remove();
+        }
+      }
+
+      function showPart(doc,editor,name,blob) {
+        const tools = document.getElementById('pageTemplate').content.firstElementChild.cloneNode(true);
+        editor.after(tools);
+        const [prev,next,save] = tools.querySelectorAll('button');
+        const page = tools.querySelector('input');
+        const count = Math.max(1,Math.ceil(blob.size/pageSize));
+        let index = 1, request = 0;
+        async function show(number) {
+          const id = ++request;
+          index = Math.max(1,Math.min(count,Math.trunc(number)||1));
+          page.value = index;
+          prev.disabled = index === 1;
+          next.disabled = index === count;
+          const start = (index-1)*pageSize;
+          // Assign a UTF-8 character crossing a page boundary to its first page.
+          const bytes = new Uint8Array(await blob.slice(start,start+pageSize+3).arrayBuffer());
+          if (doc !== current || id !== request) return;
+          let a = 0, b = Math.min(pageSize,bytes.length);
+          while ((bytes[a]&192) === 128) a++;
+          while ((bytes[b]&192) === 128) b++;
+          editor.value = new TextDecoder('utf-8',{ignoreBOM:start!==0}).decode(bytes.subarray(a,b));
+          editor.scrollTop = editor.scrollLeft = 0;
+        }
+        function go(number) {
+          show(number).catch(error=>fail(doc,error.message));
+        }
+        page.max = count;
+        page.setAttribute('aria-label',name+' page');
+        tools.querySelector('output').textContent = '/ '+count.toLocaleString('en-US');
+        tools.querySelector('.row').hidden = count === 1;
+        tools.querySelector('.size').textContent = blob.size.toLocaleString('en-US')+' B';
+        prev.onclick = () => go(index-1);
+        next.onclick = () => go(index+1);
+        page.onchange = () => go(page.valueAsNumber);
+        page.onkeydown = event => { if (event.key === 'Enter') page.blur(); };
+        save.title = 'Download '+name;
+        save.setAttribute('aria-label',save.title);
+        save.onclick = () => {
+          const link = document.createElement('a');
+          link.download = name;
+          link.href = URL.createObjectURL(blob);
+          link.click();
+          setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+        };
+        return show(1);
+      }
+
+      function fail(doc,message) {
+        if (doc !== current) return;
+        clearAll();
+        setStatus(els.tokenStatus,'Could not inspect token','error');
+        setStatus(els.summaryStatus,'Inspection failed','error');
+        renderDiagnostics([message]);
+      }
+
+      async function open(file) {
+        if (!file) return;
+        clearAll();
+        const doc = current = {};
+        for (const [editor] of panels) editor.readOnly = true;
+        els.signatureMode.disabled = true;
+        bar.hidden = progress.hidden = cancel.hidden = false;
+        progress.value = 0;
+        label.textContent = (file.name || 'Pasted JWT')+' · '+file.size.toLocaleString('en-US')+' B';
+        setStatus(els.tokenStatus,'Inspecting…','info');
+        els.tokenModeChip.textContent = 'Mode: file';
+        renderDiagnostics(['Inspecting JWT locally…']);
+        try {
+          if (file.size < threshold) {
+            const text = await file.text();
+            if (doc !== current) return;
+            leave();
+            els.tokenInput.value = text;
+            decodeTokenInput();
+            return;
+          }
+          const code = [fromBase64Url,inspectObject,'self.onmessage = '+readJwt].join('\n');
+          const url = URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+          try { doc.worker = new Worker(url); }
+          finally { URL.revokeObjectURL(url); }
+          const result = await new Promise((resolve,reject) => {
+            doc.finish = resolve;
+            doc.worker.onerror = e => reject(Error(e.message || 'Worker failed'));
+            doc.worker.onmessage = ({data}) => {
+              if (doc !== current) return;
+              if (data.progress !== undefined) progress.value = data.progress;
+              else if (data.error) reject(Error(data.error));
+              else resolve(data);
+            };
+            doc.worker.postMessage(file);
+          });
+          if (doc !== current) return;
+          doc.worker.terminate();
+          doc.worker = doc.finish = null;
+          const {token,header,payload,signature} = result;
+          const parts = [token,header.blob,payload.blob,signature];
+          await Promise.all(panels.map(([editor,name],i)=>showPart(doc,editor,name,parts[i])));
+          if (doc !== current) return;
+          doc.token = token;
+          progress.hidden = cancel.hidden = true;
+          label.textContent += ' · Read-only preview · Download saves the full part. Clear to edit another token.';
+          setStatus(els.tokenStatus,'Token parsed','ok');
+          setStatus(els.headerStatus,'Decoded JSON','ok');
+          setStatus(els.payloadStatus,'Decoded JSON','ok');
+          setStatus(els.signatureStatus,signature.size ? 'Raw signature' : 'Empty signature','info');
+          setStatus(els.summaryStatus,'JSON parsed · Signature not verified','info');
+          els.copyBtn.disabled = false;
+          reportClaims(header.claims,payload.claims,[]);
+          els.signatureModeValue.textContent = 'Read-only';
+        } catch (error) { fail(doc,error.message); }
+      }
+
+      document.getElementById('openFile').onclick = () => input.click();
+      input.onchange = () => {
+        const file = input.files[0];
+        input.value = '';
+        open(file);
+      };
+      document.addEventListener('dragover',event=>{
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      });
+      document.addEventListener('drop',event=>{
+        const file = event.dataTransfer.files[0];
+        if (!file) return;
+        event.preventDefault();
+        open(file);
+      });
+      els.tokenInput.addEventListener('paste',event=>{
+        const text = event.clipboardData?.getData('text/plain');
+        if (!text) return;
+        const editor = els.tokenInput;
+        if (!current && text.length+editor.value.length-(editor.selectionEnd-editor.selectionStart)<threshold) return;
+        event.preventDefault();
+        const parts = current ? [text] : [editor.value.slice(0,editor.selectionStart),text,editor.value.slice(editor.selectionEnd)];
+        open(new Blob(parts));
+      });
+      cancel.onclick = () => { clearAll(); setStatus(els.tokenStatus,'Cancelled'); };
+      document.addEventListener('keydown',event=>{
+        if (event.key === 'Escape' && current && !cancel.hidden) cancel.click();
+      });
+      return {open,leave,threshold,get token() { return current?.token; }};
+    })();
+
     function clearAll() {
-      state.syncing = true;
+      inspection.leave();
+      clearTimeout(state.timer);
       els.tokenInput.value = '';
-      els.headerEditor.value = stringifyJson(DEFAULT_HEADER);
-      els.payloadEditor.value = stringifyJson(DEFAULT_PAYLOAD);
-      els.signatureEditor.value = '';
-      state.syncing = false;
-      rebuildTokenFromParts();
+      decodeTokenInput();
     }
 
     async function copyToken() {
       if (!els.tokenInput.value) return;
       try {
-        await navigator.clipboard.writeText(els.tokenInput.value);
+        if (inspection.token) {
+          const content = inspection.token.slice(0,inspection.token.size,'text/plain');
+          await navigator.clipboard.write([new ClipboardItem({'text/plain':content})]);
+        } else await navigator.clipboard.writeText(els.tokenInput.value);
         setStatus(els.tokenStatus, 'Token copied', 'ok');
       } catch {
         setStatus(els.tokenStatus, 'Failed to copy token', 'error');
       }
     }
 
-    let tokenTimer = null;
-    let editorTimer = null;
-
     function scheduleDecode() {
-      clearTimeout(tokenTimer);
-      tokenTimer = setTimeout(decodeTokenInput, 120);
+      clearTimeout(state.timer);
+      resetDecoded();
+      state.timer = setTimeout(decodeTokenInput, 120);
     }
 
     function scheduleRebuild() {
-      clearTimeout(editorTimer);
-      editorTimer = setTimeout(rebuildTokenFromParts, 120);
+      clearTimeout(state.timer);
+      els.tokenInput.value = '';
+      els.copyBtn.disabled = true;
+      state.timer = setTimeout(rebuildTokenFromParts, 120);
     }
-
     els.tokenInput.addEventListener('input', scheduleDecode);
     els.headerEditor.addEventListener('input', scheduleRebuild);
     els.payloadEditor.addEventListener('input', scheduleRebuild);
     els.signatureEditor.addEventListener('input', () => {
       if (state.signatureMode === 'keep') scheduleRebuild();
-      else scheduleSave();
     });
     els.signatureMode.addEventListener('change', () => {
+      clearTimeout(state.timer);
+      if (els.tokenInput.value && !els.headerEditor.value) decodeTokenInput();
       state.signatureMode = els.signatureMode.value;
-      rebuildTokenFromParts();
+      saveSettings();
+      if (els.headerEditor.value || els.payloadEditor.value) rebuildTokenFromParts();
     });
     els.copyBtn.addEventListener('click', copyToken);
     els.clearBtn.addEventListener('click', clearAll);
-    window.addEventListener('beforeunload', saveStateNow);
-
     restoreState();
+    saveSettings();
     els.signatureMode.value = state.signatureMode;
-
-    if (!els.headerEditor.value.trim()) els.headerEditor.value = stringifyJson(DEFAULT_HEADER);
-    if (!els.payloadEditor.value.trim()) els.payloadEditor.value = stringifyJson(DEFAULT_PAYLOAD);
-
-    if (els.tokenInput.value.trim()) decodeTokenInput();
-    else rebuildTokenFromParts();
+    clearAll();
   </script>
 </body>
 </html>
